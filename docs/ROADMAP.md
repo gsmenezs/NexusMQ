@@ -21,8 +21,8 @@
 | Alpha.2.1 | Opportunistic Group Commit | Completed |
 | Alpha.2.2 | Indexed Queue Engine | Completed |
 | Alpha.2.3 | Binary Segmented Log | Completed |
-| Alpha.2.4 | Byte-Aware Batching and Commit Watermarks | Next |
-| Alpha.2.5 | Parallel Shard Engine | Planned |
+| Alpha.2.4 | Compact Codec, Byte-Aware Batching and Commit Watermarks | Completed |
+| Alpha.2.5 | Parallel Shard Engine | Next |
 | Alpha.2.6 | Batch Poll, Batch ACK and Prefetch | Planned |
 | Alpha.2.7 | Checkpoints and Bounded Cache | Planned |
 | Alpha.2.8 | Adaptive Compression | Planned |
@@ -66,8 +66,9 @@
 
 ## Next priority
 
-Alpha.2.4 - Byte-Aware Batching and Commit Watermarks.
+Alpha.2.5 - Parallel Shard Engine.
 
-Evaluate specialized binary encoding, byte-aware batching
-and explicit commit watermarks while preserving durable
-recovery, idempotency and message ordering.
+Introduce independent shard execution and WAL ownership.
+Preserve ordering, idempotency, durable acknowledgements,
+bounded admission and deterministic recovery.
+Measure scalability across producer concurrency and CPU cores.

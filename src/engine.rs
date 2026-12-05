@@ -667,7 +667,7 @@ impl Engine {
         }
         Ok(())
     }
-    fn execute_inner(&mut self, actor: Actor, cmd: Command) -> Result<Value> {
+    pub(crate) fn execute_pending(&mut self, actor: Actor, cmd: Command) -> Result<Value> {
         if self.failed {
             return Err(Failure::new(503, "engine unavailable"));
         }
@@ -721,23 +721,41 @@ impl Engine {
             }
         }
     }
-    /// Only the coordinator may call this in production. State is speculative
-    /// until the WAL sync succeeds; no result may escape before that point.
-    pub fn execute_batch(&mut self, commands: Vec<(Actor, Command)>) -> Vec<Result<Value>> {
-        let mut results = Vec::with_capacity(commands.len());
-        for (actor, command) in commands {
-            results.push(self.execute_inner(actor, command));
+    /// Bytes of complete frames appended since the last successful group commit.
+    pub(crate) fn pending_bytes(&self) -> u64 {
+        self.wal.pending_bytes()
+    }
+
+    /// Only the coordinator may release results, and only after this succeeds.
+    pub(crate) fn finish_batch(&mut self) -> bool {
+        if self.failed {
+            return false;
         }
-        let sync_result = if self.failed {
-            Ok(())
-        } else {
-            self.wal.sync_pending()
-        };
+        let required = self.wal.append_watermark();
+        if required.records != self.seq {
+            self.failed = true;
+            eprintln!("WAL append watermark disagrees with applied event sequence");
+            return false;
+        }
+        let sync_result = self.wal.sync_pending();
         if let Err(error) = sync_result {
             self.failed = true;
             eprintln!("WAL sync failed: {error}");
         }
-        if self.failed {
+        if !self.failed && self.wal.durable_watermark() != required {
+            self.failed = true;
+            eprintln!("WAL durable watermark did not reach the required group boundary");
+        }
+        !self.failed
+    }
+
+    #[cfg(test)]
+    fn execute_batch(&mut self, commands: Vec<(Actor, Command)>) -> Vec<Result<Value>> {
+        let mut results = Vec::with_capacity(commands.len());
+        for (actor, command) in commands {
+            results.push(self.execute_pending(actor, command));
+        }
+        if !self.finish_batch() {
             for result in &mut results {
                 *result = Err(Failure::new(
                     503,
@@ -1400,6 +1418,30 @@ mod tests {
         assert_eq!(state["topics"][0]["messages"], 2);
     }
 
+    #[test]
+    fn watermark_covers_speculative_state_and_read_only_command() {
+        let dir = Temp::new();
+        let mut engine = Engine::open(&dir.0, false).unwrap();
+        let create =
+            serde_json::from_value(json!({"op":"create_topic","topic":"payments"})).unwrap();
+        assert!(engine
+            .execute_pending(actor(Role::Admin, "admin"), create)
+            .is_ok());
+        let required = engine.wal.append_watermark();
+        assert_eq!(required.records, 1);
+        assert_eq!(engine.wal.durable_watermark().records, 0);
+        assert!(engine
+            .execute_pending(actor(Role::Viewer, "viewer"), Command::Overview)
+            .is_ok());
+        assert_eq!(engine.wal.append_watermark(), required);
+        assert!(engine.finish_batch());
+        assert_eq!(engine.wal.durable_watermark(), required);
+        assert!(engine.finish_batch());
+        // Deliberately break the state/WAL invariant; the coordinator must not release success.
+        engine.seq += 1;
+        assert!(!engine.finish_batch());
+        assert!(matches!(engine.metrics(), Err(Failure { status: 503, .. })));
+    }
     #[test]
     fn group_commit_sync_failure_fences_engine() {
         let dir = Temp::new();
