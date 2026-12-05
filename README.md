@@ -60,3 +60,22 @@ WAL local: frame de tamanho + CRC32 + JSON, sync_all antes de responder, replay 
 A suíte Rust e o smoke test foram escritos, mas não executados contra a engine: Rust/cargo e acesso a crates.io não estavam disponíveis. Somente a sintaxe JS, Python, shell e JSON foi verificada. `Cargo.lock` não foi gerado; CI inicial não é um gate de release. Antes de publicar imagens oficiais: compilar, corrigir warnings, gerar lockfile, executar testes e auditorias, fixar dependências e actions, analisar vulnerabilidades por arquitetura, gerar SBOM e assinar imagens. Nenhuma afirmação de zero CVEs, desempenho ou HA é feita.
 
 Consulte `docs/RFC-0001.md` para o contrato de arquitetura e `docs/ROADMAP.md` para a sequência de entregas. Nome, licença comercial e dependências finais ainda sujeitos à decisão.
+
+## Alpha.2.1 - Opportunistic Group Commit
+
+The NexusMQ storage engine now supports opportunistic
+group commit with durable synchronization before
+acknowledgement.
+
+In the reference WSL2 benchmark with 16 concurrent
+producers, publish throughput increased from 856.79
+to 4072.79 messages per second, while p99 publish
+latency decreased from 22.78 ms to 6.72 ms.
+
+These are experimental single-node benchmark results,
+not production performance guarantees.
+
+- [Alpha.2.1 release notes](docs/releases/alpha.2.1.md)
+- [Group Commit RFC](docs/RFC-0003-group-commit.md)
+- [Benchmark reports](benchmarks/alpha.2.1/)
+- [Development roadmap](docs/ROADMAP.md)

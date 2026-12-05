@@ -457,8 +457,15 @@ impl Engine {
         Ok(())
     }
     fn record(&mut self, actor: &Actor, context: RecordContext<'_>) -> Result<()> {
-        let RecordContext { op, topic, sub, outcome, detail, change, count } = context;
-
+        let RecordContext {
+            op,
+            topic,
+            sub,
+            outcome,
+            detail,
+            change,
+            count,
+        } = context;
         let ts = now();
         let id = self
             .seq
@@ -517,7 +524,7 @@ impl Engine {
         }
         Ok(())
     }
-    pub fn execute(&mut self, actor: Actor, cmd: Command) -> Result<Value> {
+    fn execute_inner(&mut self, actor: Actor, cmd: Command) -> Result<Value> {
         if self.failed {
             return Err(Failure::new(503, "engine unavailable"));
         }
@@ -533,34 +540,74 @@ impl Engine {
         match result {
             Ok((change, value, detail, count)) => {
                 if !matches!(&change, Change::Noop) || self.audit_enabled || count > 0 {
-                    self.record(&actor, RecordContext {
-                        op,
-                        topic: topic.as_deref(),
-                        sub: sub.as_deref(),
-                        outcome: "success",
-                        detail,
-                        change,
-                        count,
-                    })?;
+                    self.record(
+                        &actor,
+                        RecordContext {
+                            op,
+                            topic: topic.as_deref(),
+                            sub: sub.as_deref(),
+                            outcome: "success",
+                            detail,
+                            change,
+                            count,
+                        },
+                    )?;
                 }
                 Ok(value)
             }
             Err(e) => {
                 if self.audit_enabled {
-                    self.record(&actor, RecordContext {
-                        op,
-                        topic: topic.as_deref(),
-                        sub: sub.as_deref(),
-                        outcome: "denied_or_failed",
-                        detail: json!({"status": e.status}),
-                        change: Change::Noop,
-                        count: 0,
-                    })?;
+                    self.record(
+                        &actor,
+                        RecordContext {
+                            op,
+                            topic: topic.as_deref(),
+                            sub: sub.as_deref(),
+                            outcome: "denied_or_failed",
+                            detail: json!({"status": e.status}),
+                            change: Change::Noop,
+                            count: 0,
+                        },
+                    )?;
                 }
                 Err(e)
             }
         }
     }
+    /// Only the coordinator may call this in production. State is speculative
+    /// until the WAL sync succeeds; no result may escape before that point.
+    pub fn execute_batch(&mut self, commands: Vec<(Actor, Command)>) -> Vec<Result<Value>> {
+        let mut results = Vec::with_capacity(commands.len());
+        for (actor, command) in commands {
+            results.push(self.execute_inner(actor, command));
+        }
+        let sync_result = if self.failed {
+            Ok(())
+        } else {
+            self.wal.sync_pending()
+        };
+        if let Err(error) = sync_result {
+            self.failed = true;
+            eprintln!("WAL sync failed: {error}");
+        }
+        if self.failed {
+            for result in &mut results {
+                *result = Err(Failure::new(
+                    503,
+                    "storage unavailable; outcome may be unknown; restart required",
+                ));
+            }
+        }
+        results
+    }
+
+    #[cfg(test)]
+    fn execute(&mut self, actor: Actor, cmd: Command) -> Result<Value> {
+        self.execute_batch(vec![(actor, cmd)])
+            .pop()
+            .expect("one result")
+    }
+
     fn lookup(&self, t: &str, s: &str) -> Result<(&Topic, &Subscription)> {
         let t = self.topics.get(t).ok_or_else(missing)?;
         let sub = t.subs.get(s).ok_or_else(missing)?;
@@ -980,6 +1027,7 @@ impl Engine {
             "# TYPE nexus_wal_events_total counter\nnexus_wal_events_total {}\n",
             self.seq
         ));
+        out.push_str(&self.wal.metrics());
         Ok(out)
     }
 }
@@ -1169,5 +1217,74 @@ mod tests {
         let mut e = Engine::open(&dir.0, false).unwrap();
         assert_eq!(fs::metadata(path).unwrap().len(), length);
         assert_eq!(publish(&mut e, 5)["duplicate"], true);
+    }
+
+    #[test]
+    fn group_commit_dedup_and_replay() {
+        let dir = Temp::new();
+        {
+            let mut engine = Engine::open(&dir.0, true).unwrap();
+            setup(&mut engine);
+            let publish = |key: &str, payload: i32| {
+                (
+                actor(Role::Publisher, "publisher"),
+                serde_json::from_value(json!({"op":"publish","topic":"payments","idempotency_key":key,"payload":payload})).unwrap()
+            )
+            };
+            let results = engine.execute_batch(vec![
+                publish("k1", 5),
+                publish("k1", 5),
+                publish("k1", 6),
+                publish("k2", 7),
+            ]);
+            assert!(matches!(&results[0], Ok(value) if value["duplicate"] == false));
+            assert!(
+                matches!(&results[1], Ok(value) if value["duplicate"] == true && value["offset"] == 0)
+            );
+            assert!(matches!(&results[2], Err(Failure { status: 409, .. })));
+            assert!(matches!(&results[3], Ok(value) if value["offset"] == 1));
+            let metrics = engine
+                .metrics()
+                .unwrap_or_else(|_| panic!("metrics failed"));
+            assert!(metrics.contains("nexus_wal_syncs_total 4\n"));
+            assert!(metrics.contains("nexus_wal_synced_events_total 7\n"));
+            assert!(metrics.contains("nexus_wal_max_batch_events 4\n"));
+        }
+        let mut engine = Engine::open(&dir.0, true).unwrap();
+        assert_eq!(publish(&mut engine, 5)["duplicate"], true);
+        let state = run(
+            &mut engine,
+            Role::Viewer,
+            "viewer",
+            json!({"op":"overview"}),
+        );
+        assert_eq!(state["topics"][0]["messages"], 2);
+    }
+
+    #[test]
+    fn group_commit_sync_failure_fences_engine() {
+        let dir = Temp::new();
+        let mut engine = Engine::open(&dir.0, true).unwrap();
+        setup(&mut engine);
+        engine.wal.inject_sync_failure();
+        let results = engine.execute_batch(vec![
+            (
+                actor(Role::Publisher, "publisher"),
+                serde_json::from_value(
+                    json!({"op":"publish","topic":"payments","idempotency_key":"k1","payload":5}),
+                )
+                .unwrap(),
+            ),
+            (actor(Role::Viewer, "viewer"), Command::Overview),
+        ]);
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .all(|result| matches!(result, Err(Failure { status: 503, .. }))));
+        assert!(matches!(engine.metrics(), Err(Failure { status: 503, .. })));
+        assert!(matches!(
+            engine.execute(actor(Role::Viewer, "viewer"), Command::Overview),
+            Err(Failure { status: 503, .. })
+        ));
     }
 }
