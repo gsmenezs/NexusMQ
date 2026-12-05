@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """NexusBench baseline for NexusMQ alpha.1. Python standard library only."""
 import argparse
+import hashlib
 import concurrent.futures
 import contextlib
 import datetime
@@ -237,7 +238,23 @@ def run_case(args, workers):
             require(len(overview['subscriptions']) == 2 and all(s['lag'] == 0 and s['dlq'] == 0
                     for s in overview['subscriptions']), 'backlog or DLQ remains')
             result['integrity'] = 'PASS'
-            result['wal_bytes'] = (directory / 'events.wal').stat().st_size
+            guard = directory / 'events.wal'
+            with guard.open('rb') as stream:
+                magic = stream.read(8)
+            segment_dir = directory / 'segments'
+            if magic == b'NXWAL002':
+                segments = sorted(segment_dir.glob('*.seg'))
+                require(bool(segments), 'segmented storage has no segments')
+                segment_bytes = sum(path.stat().st_size for path in segments)
+                result['wal_format'] = 'segmented-binary-v1'
+                result['wal_segments'] = len(segments)
+                result['wal_segment_bytes'] = segment_bytes
+                result['wal_guard_bytes'] = guard.stat().st_size
+                result['wal_bytes'] = segment_bytes + result['wal_guard_bytes']
+            else:
+                require(magic == b'NXWAL001', 'unknown WAL format')
+                result['wal_format'] = 'legacy-json-v1'
+                result['wal_bytes'] = guard.stat().st_size
             result['broker_process'] = proc_stats(process.pid)
             result['group_commit'] = admin.group_commit_metrics()
             return result
@@ -271,6 +288,8 @@ def main():
               'latency_scope': 'client request/response, not live publish-to-delivery; nearest-rank percentiles',
               'group_commit_env': {'max_batch': os.environ.get('NEXUS_GROUP_MAX_BATCH'),
                                    'wait_us': os.environ.get('NEXUS_GROUP_WAIT_US')}, 'cases': []}
+    report['broker_sha256'] = hashlib.sha256((args.project / 'target/release/nexusmq').read_bytes()).hexdigest()
+    report['requested_segment_bytes'] = os.environ.get('NEXUS_SEGMENT_BYTES', '268435456')
     for workers in args.workers:
         print(f'Case: {workers} producers / {args.messages} messages / {args.payload_bytes} bytes', flush=True)
         report['cases'].append(run_case(args, workers))

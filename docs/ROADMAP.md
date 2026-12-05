@@ -20,8 +20,8 @@
 | Alpha.1 | Foundation Engine | Completed |
 | Alpha.2.1 | Opportunistic Group Commit | Completed |
 | Alpha.2.2 | Indexed Queue Engine | Completed |
-| Alpha.2.3 | Binary Segmented Log | Next |
-| Alpha.2.4 | Byte-Aware Batching and Commit Watermarks | Planned |
+| Alpha.2.3 | Binary Segmented Log | Completed |
+| Alpha.2.4 | Byte-Aware Batching and Commit Watermarks | Next |
 | Alpha.2.5 | Parallel Shard Engine | Planned |
 | Alpha.2.6 | Batch Poll, Batch ACK and Prefetch | Planned |
 | Alpha.2.7 | Checkpoints and Bounded Cache | Planned |
@@ -56,18 +56,18 @@
 
 - Experimental single-node broker.
 - Memory-resident payloads and delivery state.
-- JSON-based WAL.
+- Generic binary segmented WAL.
 - Centralized command execution.
 - No distributed consensus or durable quorum replication yet.
 - No production-grade remote exposure yet.
-- Workloads above 10,000 messages remain unvalidated.
+- Workloads above 100,000 messages per topic remain unvalidated.
 - End-to-end CLL8 remains an engineering objective.
 - Physical storage failure and power-loss durability remain unvalidated.
 
 ## Next priority
 
-Alpha.2.3 - Binary Segmented Log.
+Alpha.2.4 - Byte-Aware Batching and Commit Watermarks.
 
-Introduce versioned binary storage and segment rotation
-while preserving Indexed Queue semantics, opportunistic
-group commit, idempotency and durable recovery.
+Evaluate specialized binary encoding, byte-aware batching
+and explicit commit watermarks while preserving durable
+recovery, idempotency and message ordering.

@@ -36,6 +36,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--writer-binary', type=Path, required=True, help='Previously released NexusMQ executable')
     parser.add_argument('--reader-binary', type=Path, default=ROOT / 'target/release/nexusmq', help='Candidate NexusMQ executable')
+    parser.add_argument('--require-segments', action='store_true', help='Verify segmented migration and reject the legacy writer after upgrade')
     args = parser.parse_args()
     writer = args.writer_binary.resolve(strict=True)
     binary = args.reader_binary.resolve(strict=True)
@@ -187,9 +188,38 @@ def main():
                 overview = cmd('VIEW', 'overview')
                 require(overview['topics'][0]['messages'] == INITIAL + BURST, 'Logical message count mismatch')
                 require(all(s['lag'] == 0 and s['dlq'] == 0 for s in overview['subscriptions']), 'Pending backlog or DLQ')
-                print('PASS: CROSS-VERSION WAL RECOVERY')
-                print('PASS: confirmed publishes, deduplication, audit, queue ACKs, stream cursor and payload replay')
-                print('Scope: process SIGKILL only; no power-loss or storage-device failure guarantee.')
+            if args.require_segments:
+                data = root / 'data'
+                with (data / 'events.wal').open('rb') as guard:
+                    require(guard.read(8) == b'NXWAL002', 'Missing segmented storage guard')
+                require(any((data / 'segments').glob('*.seg')), 'No migrated segments')
+                require(not (data / '.segments-staging').exists(), 'Migration staging not finalized')
+                with log.open('ab') as output:
+                    old = subprocess.Popen([str(writer)], cwd=ROOT, env=env,
+                                           stdout=output, stderr=subprocess.STDOUT)
+                    try:
+                        try:
+                            code = old.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            raise RuntimeError('Legacy broker did not reject migrated storage')
+                        require(code != 0, 'Legacy broker accepted migrated storage')
+                    finally:
+                        if old.poll() is None:
+                            old.kill()
+                            old.wait(timeout=10)
+                require('invalid WAL version' in log.read_text(errors='replace')[-4000:],
+                        'Legacy rejection did not report incompatible WAL version')
+                with broker(binary):
+                    overview = cmd('VIEW', 'overview')
+                    require(overview['topics'][0]['messages'] == INITIAL + BURST,
+                            'Messages lost after segmented restart')
+                    require(all(s['lag'] == 0 and s['dlq'] == 0 for s in overview['subscriptions']),
+                            'Delivery state lost after segmented restart')
+                    require(pub(0)['duplicate'] is True, 'Deduplication lost after segmented restart')
+                print('PASS: SEGMENTED MIGRATION, LEGACY REJECTION AND RESTART')
+            print('PASS: CROSS-VERSION WAL RECOVERY')
+            print('PASS: confirmed publishes, deduplication, audit, queue ACKs, stream cursor and payload replay')
+            print('Scope: process SIGKILL only; no power-loss or storage-device failure guarantee.')
         except Exception:
             if log.exists():
                 print(log.read_text(errors='replace')[-4000:])
