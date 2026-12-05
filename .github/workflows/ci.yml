@@ -1,0 +1,17 @@
+name: prototype-ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --all-targets
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: node --check console/app.js
+# Production: pin actions by reviewed commit SHA; generate and commit Cargo.lock;
+# add locked builds, rustfmt, SBOM, cargo-audit, cargo-deny, image scans and signing.

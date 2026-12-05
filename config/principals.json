@@ -1,0 +1,8 @@
+[
+  {"id":"admin-local","application":"nexus-console","platform":"workstation","role":"admin","destinations":["*"],"token_env":"NEXUS_ADMIN_TOKEN"},
+  {"id":"payments-producer","application":"app-pagamentos","platform":"kubernetes","role":"publisher","destinations":["pagamentos"],"token_env":"NEXUS_PUBLISH_TOKEN"},
+  {"id":"payments-worker","application":"app-financeiro","platform":"zos","role":"consumer","destinations":["pagamentos"],"token_env":"NEXUS_CONSUME_TOKEN"},
+  {"id":"observability-viewer","application":"nexus-console","platform":"vm","role":"viewer","destinations":["*"],"token_env":"NEXUS_VIEW_TOKEN"},
+  {"id":"audit-local","application":"nexus-console","platform":"workstation","role":"auditor","destinations":["*"],"token_env":"NEXUS_AUDIT_TOKEN"},
+  {"id":"metrics-local","application":"prometheus","platform":"vm","role":"metrics","destinations":["*"],"token_env":"NEXUS_METRICS_TOKEN"}
+]

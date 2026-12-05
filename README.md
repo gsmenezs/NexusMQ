@@ -1,0 +1,62 @@
+# NexusMQ • 0.1.0-alpha.1
+
+Primeiro código-fonte do projeto. **Protótipo local, não compilado neste ambiente, não homologado e proibido para produção.** Rust é a linguagem definitiva proposta para o core. O serviço usa HTTP somente em loopback; não é ainda o protocolo nativo definitivo. Não há Raft, TLS, federação, Kafka/AMQP nem suporte real a z/OS nesta versão. O rótulo de plataforma nos exemplos é cadastral.
+
+## Pré-requisitos e execução local (Linux/WSL)
+
+Instale Rust estável por https://rustup.rs/ e OpenSSL, Python 3. Em uma máquina de desenvolvimento, com acesso a crates.io:
+
+```bash
+cd nexusmq
+source scripts/dev-env.sh
+cargo test --all-targets
+cargo run
+```
+
+Em outro terminal, use os mesmos tokens de desenvolvimento (por exemplo, inicie o broker em background a partir do mesmo shell antes de chamar o smoke test):
+
+```bash
+# Com o broker iniciado e os tokens exportados no mesmo ambiente:
+python3 scripts/smoke.py
+```
+
+O smoke test exige um diretório de dados novo. Não execute sobre dados reais. Para acessar a console: http://127.0.0.1:8080/ ; use o token `NEXUS_VIEW_TOKEN` para visão operacional, ou `NEXUS_AUDIT_TOKEN` para auditoria. A sessão fica em memória da página, não em localStorage. Não copie tokens para tickets ou logs. Para desenvolvimento em um único shell: `cargo run &`, aguarde a porta estar aberta, depois execute o smoke test. `NEXUS_DATA` seleciona o diretório de dados (padrão `data/`). Não compartilhe um WAL entre processos; há lock exclusivo.
+
+## APIs
+
+`POST /v1/command` recebe JSON com `op`, autenticado por `Authorization: Bearer ...`. `GET /metrics` exige papel metrics ou admin.
+
+```bash
+curl -fsS http://127.0.0.1:8080/v1/command \
+  -H "Authorization: Bearer $NEXUS_ADMIN_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"op":"create_topic","topic":"pagamentos"}'
+```
+
+| Operação | Campos adicionais |
+|---|---|
+| create_topic | topic |
+| create_subscription | topic, subscription, mode (`queue`/`stream`), max_attempts, lease_ms, retry_ms |
+| publish | topic, idempotency_key, payload JSON |
+| poll | topic, subscription; resposta com message, receipt, attempt e prazo de lease |
+| ack / nack | topic, subscription, offset, receipt |
+| fetch | topic, subscription, limit (1–50); sem commit automático |
+| commit / reset_offset | topic, subscription, expected (cursor atual), next |
+| redrive | topic, subscription, offset (DLQ) |
+| overview | nenhum |
+| audit | limit (1–1000) |
+
+O mesmo tópico alimenta assinaturas queue e stream, sem duplicar payloads por assinatura. As assinaturas começam no offset zero. A chave de deduplicação tem escopo por tópico e duração de todo o log local; mesma chave e conteúdo retorna identidade anterior; conteúdo diferente retorna 409. A configuração de identidade usa nomes de variáveis de ambiente, não tokens armazenados no JSON. A autorização do alpha é por papel e tópico, não por assinatura. Admin é amplo neste protótipo; segregação fina de administração, payload e auditoria será necessária antes de produção.
+
+Retry tem backoff exponencial e DLQ lógica por assinatura. Expiração de lease é processada ao chamar poll, não por scheduler de fundo; uma chamada pode retornar `maintenance:true` sem mensagem. Redrive preserva a mensagem e reinicia as tentativas. ACK/NACK verificam proprietário, receipt e prazo. O modo stream usa compare-and-set no cursor, mas **não** implementa coordenação de consumer group ou fencing de stream. Commit pode avançar posições; reset administrativo pode retroceder. O relógio usado é de parede, sem proteção contra saltos.
+
+WAL local: frame de tamanho + CRC32 + JSON, sync_all antes de responder, replay no reinício, truncamento de cauda incompleta; falha de checksum interrompe recuperação. WAL não é backup, replicação ou garantia contra perda física de disco. Não há compactação, paginação, retenção nem proteção suficiente contra esgotamento de memória/disco. O alpha serializa operações em um mutex, não representa arquitetura final de performance. Auditoria opcional no WAL (NEXUS_AUDIT=true/false), sem payload, tokens ou cabeçalhos; IP do socket observado, não IP original atrás de proxy. Só comandos JSON válidos chegam à auditoria; autenticação inválida no endpoint de métricas, rejeições HTTP e falhas de parser não são auditadas ainda. Dados de auditoria ainda não são imutáveis externamente nem sujeitos a política de retenção. Contadores de aplicação são históricos, não lista de sessões ativas.
+
+## Observabilidade
+
+`config/prometheus.yml` e `config/otel-collector.yml` demonstram coleta a partir da mesma fonte `/metrics`. O segundo usa receiver Prometheus do Collector Contrib e exportação OTLP. Configure os tokens via arquivo protegido, endpoint do backend e TLS. Ambos são exemplos não executados aqui. Métricas de mensagens pendentes incluem retry/inflight; DLQ é separada. Labels de principal/tópico são limitados por cadastro, ainda exigem orçamento de cardinalidade para escala. Não há tracing distribuído OTLP nativo no alpha.
+
+## Verificação e segurança
+
+A suíte Rust e o smoke test foram escritos, mas não executados contra a engine: Rust/cargo e acesso a crates.io não estavam disponíveis. Somente a sintaxe JS, Python, shell e JSON foi verificada. `Cargo.lock` não foi gerado; CI inicial não é um gate de release. Antes de publicar imagens oficiais: compilar, corrigir warnings, gerar lockfile, executar testes e auditorias, fixar dependências e actions, analisar vulnerabilidades por arquitetura, gerar SBOM e assinar imagens. Nenhuma afirmação de zero CVEs, desempenho ou HA é feita.
+
+Consulte `docs/RFC-0001.md` para o contrato de arquitetura e `docs/ROADMAP.md` para a sequência de entregas. Nome, licença comercial e dependências finais ainda sujeitos à decisão.

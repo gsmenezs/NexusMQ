@@ -1,0 +1,62 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Runtime and storage
+/data/
+*.wal
+*.snapshot
+*.pid
+*.lock.tmp
+
+# Logs and backups
+*.log
+*.bak
+*.tmp
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+*.token
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.pem
+*.crt
+
+# Local configuration
+/config/local/
+/secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node.js and console build
+node_modules/
+dist/
+coverage/
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+
+# Operating systems
+.DS_Store
+Thumbs.db
+
+# Benchmark temporary results
+/benchmarks/tmp/
+
+# Release artifacts
+/releases/
+*.zip
+*.tar.gz
+# Temporary migration scripts
+/fix_nexusMQ.py

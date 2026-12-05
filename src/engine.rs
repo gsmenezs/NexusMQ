@@ -1,0 +1,1173 @@
+use crate::wal::Wal;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub struct Failure {
+    pub status: u16,
+    pub message: String,
+}
+impl Failure {
+    pub fn new(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+}
+type Result<T> = std::result::Result<T, Failure>;
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+fn valid(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+fn bad(s: &str) -> Failure {
+    Failure::new(400, s)
+}
+fn missing() -> Failure {
+    Failure::new(404, "destination or subscription not found")
+}
+fn conflict(s: &str) -> Failure {
+    Failure::new(409, s)
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Admin,
+    Publisher,
+    Consumer,
+    Viewer,
+    Auditor,
+    Metrics,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Principal {
+    pub id: String,
+    pub application: String,
+    pub platform: String,
+    pub role: Role,
+    pub destinations: Vec<String>,
+    pub token_env: String,
+}
+impl Principal {
+    pub fn validate(&self) -> Result<()> {
+        if !valid(&self.id)
+            || !valid(&self.application)
+            || !valid(&self.platform)
+            || !self.destinations.iter().all(|d| d == "*" || valid(d))
+        {
+            return Err(bad("invalid principal metadata"));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone)]
+pub struct Actor {
+    pub principal: Option<Principal>,
+    pub peer_ip: String,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Queue,
+    Stream,
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    CreateTopic {
+        topic: String,
+    },
+    CreateSubscription {
+        topic: String,
+        subscription: String,
+        mode: Mode,
+        max_attempts: Option<u32>,
+        lease_ms: Option<u64>,
+        retry_ms: Option<u64>,
+    },
+    Publish {
+        topic: String,
+        idempotency_key: String,
+        payload: Value,
+    },
+    Poll {
+        topic: String,
+        subscription: String,
+    },
+    Ack {
+        topic: String,
+        subscription: String,
+        offset: u64,
+        receipt: u64,
+    },
+    Nack {
+        topic: String,
+        subscription: String,
+        offset: u64,
+        receipt: u64,
+    },
+    Fetch {
+        topic: String,
+        subscription: String,
+        limit: Option<usize>,
+    },
+    Commit {
+        topic: String,
+        subscription: String,
+        expected: u64,
+        next: u64,
+    },
+    ResetOffset {
+        topic: String,
+        subscription: String,
+        expected: u64,
+        next: u64,
+    },
+    Redrive {
+        topic: String,
+        subscription: String,
+        offset: u64,
+    },
+    Overview,
+    Audit {
+        limit: Option<usize>,
+    },
+}
+impl Command {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::CreateTopic { .. } => "create_topic",
+            Self::CreateSubscription { .. } => "create_subscription",
+            Self::Publish { .. } => "publish",
+            Self::Poll { .. } => "poll",
+            Self::Ack { .. } => "ack",
+            Self::Nack { .. } => "nack",
+            Self::Fetch { .. } => "fetch",
+            Self::Commit { .. } => "commit",
+            Self::ResetOffset { .. } => "reset_offset",
+            Self::Redrive { .. } => "redrive",
+            Self::Overview => "overview",
+            Self::Audit { .. } => "audit",
+        }
+    }
+    fn resource(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::CreateTopic { topic } | Self::Publish { topic, .. } => (Some(topic), None),
+            Self::CreateSubscription {
+                topic,
+                subscription,
+                ..
+            }
+            | Self::Poll {
+                topic,
+                subscription,
+            }
+            | Self::Ack {
+                topic,
+                subscription,
+                ..
+            }
+            | Self::Nack {
+                topic,
+                subscription,
+                ..
+            }
+            | Self::Fetch {
+                topic,
+                subscription,
+                ..
+            }
+            | Self::Commit {
+                topic,
+                subscription,
+                ..
+            }
+            | Self::ResetOffset {
+                topic,
+                subscription,
+                ..
+            }
+            | Self::Redrive {
+                topic,
+                subscription,
+                ..
+            } => (Some(topic), Some(subscription)),
+            _ => (None, None),
+        }
+    }
+    fn allowed(&self, p: &Principal) -> bool {
+        let role = match self {
+            Self::Publish { .. } => p.role == Role::Publisher,
+            Self::Poll { .. }
+            | Self::Ack { .. }
+            | Self::Nack { .. }
+            | Self::Fetch { .. }
+            | Self::Commit { .. } => p.role == Role::Consumer,
+            Self::Overview => p.role == Role::Viewer,
+            Self::Audit { .. } => p.role == Role::Auditor,
+            _ => false,
+        };
+        if !(role || p.role == Role::Admin) {
+            return false;
+        }
+        self.resource()
+            .0
+            .map(|t| p.destinations.iter().any(|x| x == "*" || x == t))
+            .unwrap_or_else(|| p.destinations.iter().any(|x| x == "*"))
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Message {
+    offset: u64,
+    id: String,
+    key: String,
+    payload: Value,
+    published_ms: u64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Policy {
+    mode: Mode,
+    max_attempts: u32,
+    lease_ms: u64,
+    retry_ms: u64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Delivery {
+    Leased {
+        attempt: u32,
+        receipt: u64,
+        owner: String,
+        until: u64,
+    },
+    Retry {
+        attempt: u32,
+        ready: u64,
+    },
+    Done,
+    Dlq {
+        attempt: u32,
+    },
+}
+struct Subscription {
+    policy: Policy,
+    deliveries: BTreeMap<u64, Delivery>,
+    cursor: u64,
+}
+#[derive(Default)]
+struct Topic {
+    messages: Vec<Message>,
+    dedup: HashMap<String, u64>,
+    subs: BTreeMap<String, Subscription>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Audit {
+    event_id: u64,
+    at_ms: u64,
+    actor: String,
+    application: String,
+    platform_registered: String,
+    peer_ip: String,
+    operation: String,
+    topic: Option<String>,
+    subscription: Option<String>,
+    outcome: String,
+    detail: Value,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Activity {
+    principal: String,
+    application: String,
+    platform_registered: String,
+    operation: String,
+    topic: String,
+    count: u64,
+    at_ms: u64,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Change {
+    Noop,
+    Topic {
+        topic: String,
+    },
+    Subscription {
+        topic: String,
+        subscription: String,
+        policy: Policy,
+    },
+    Publish {
+        topic: String,
+        message: Message,
+    },
+    Delivery {
+        topic: String,
+        subscription: String,
+        offset: u64,
+        delivery: Delivery,
+    },
+    Cursor {
+        topic: String,
+        subscription: String,
+        next: u64,
+    },
+}
+#[derive(Serialize, Deserialize)]
+struct Event {
+    id: u64,
+    change: Change,
+    audit: Option<Audit>,
+    activity: Option<Activity>,
+}
+struct RecordContext<'a> {
+    op: &'a str,
+    topic: Option<&'a str>,
+    sub: Option<&'a str>,
+    outcome: &'a str,
+    detail: Value,
+    change: Change,
+    count: u64,
+}
+
+pub struct Engine {
+    wal: Wal,
+    topics: BTreeMap<String, Topic>,
+    audit_enabled: bool,
+    audits: Vec<Audit>,
+    activity: BTreeMap<(String, String, String), Activity>,
+    seq: u64,
+    failed: bool,
+}
+impl Engine {
+    pub fn open(dir: &Path, audit_enabled: bool) -> std::io::Result<Self> {
+        let (wal, events) = Wal::open::<Event>(dir)?;
+        let mut e = Self {
+            wal,
+            topics: BTreeMap::new(),
+            audit_enabled,
+            audits: Vec::new(),
+            activity: BTreeMap::new(),
+            seq: 0,
+            failed: false,
+        };
+        for event in events {
+            if event.id != e.seq + 1 {
+                return Err(std::io::Error::other("noncontiguous WAL event"));
+            }
+            e.apply(event)
+                .map_err(|x| std::io::Error::other(x.message))?;
+        }
+        Ok(e)
+    }
+    fn apply(&mut self, event: Event) -> Result<()> {
+        match event.change {
+            Change::Noop => {}
+            Change::Topic { topic } => {
+                if self.topics.insert(topic, Topic::default()).is_some() {
+                    return Err(conflict("duplicate topic in WAL"));
+                }
+            }
+            Change::Subscription {
+                topic,
+                subscription,
+                policy,
+            } => {
+                if self
+                    .topics
+                    .get_mut(&topic)
+                    .ok_or_else(missing)?
+                    .subs
+                    .insert(
+                        subscription,
+                        Subscription {
+                            policy,
+                            deliveries: BTreeMap::new(),
+                            cursor: 0,
+                        },
+                    )
+                    .is_some()
+                {
+                    return Err(conflict("duplicate subscription in WAL"));
+                }
+            }
+            Change::Publish { topic, message } => {
+                let t = self.topics.get_mut(&topic).ok_or_else(missing)?;
+                if message.offset != t.messages.len() as u64 || t.dedup.contains_key(&message.key) {
+                    return Err(conflict("invalid publish event"));
+                }
+                t.dedup.insert(message.key.clone(), message.offset);
+                t.messages.push(message);
+            }
+            Change::Delivery {
+                topic,
+                subscription,
+                offset,
+                delivery,
+            } => {
+                let t = self.topics.get_mut(&topic).ok_or_else(missing)?;
+                if offset >= t.messages.len() as u64 {
+                    return Err(missing());
+                }
+                t.subs
+                    .get_mut(&subscription)
+                    .ok_or_else(missing)?
+                    .deliveries
+                    .insert(offset, delivery);
+            }
+            Change::Cursor {
+                topic,
+                subscription,
+                next,
+            } => {
+                let t = self.topics.get_mut(&topic).ok_or_else(missing)?;
+                if next > t.messages.len() as u64 {
+                    return Err(bad("invalid persisted cursor"));
+                }
+                t.subs.get_mut(&subscription).ok_or_else(missing)?.cursor = next;
+            }
+        }
+        if let Some(a) = event.audit {
+            self.audits.push(a);
+        }
+        if let Some(a) = event.activity {
+            let key = (a.principal.clone(), a.topic.clone(), a.operation.clone());
+            let entry = self.activity.entry(key).or_insert_with(|| Activity {
+                count: 0,
+                ..a.clone()
+            });
+            entry.count = entry.count.saturating_add(a.count);
+            entry.at_ms = a.at_ms;
+            entry.application = a.application;
+            entry.platform_registered = a.platform_registered;
+        }
+        self.seq = event.id;
+        Ok(())
+    }
+    fn record(&mut self, actor: &Actor, context: RecordContext<'_>) -> Result<()> {
+        let RecordContext { op, topic, sub, outcome, detail, change, count } = context;
+
+        let ts = now();
+        let id = self
+            .seq
+            .checked_add(1)
+            .ok_or_else(|| Failure::new(503, "sequence exhausted"))?;
+        let p = actor.principal.as_ref();
+        let audit = self.audit_enabled.then(|| Audit {
+            event_id: id,
+            at_ms: ts,
+            actor: p.map(|v| v.id.as_str()).unwrap_or("anonymous").into(),
+            application: p
+                .map(|v| v.application.as_str())
+                .unwrap_or("unknown")
+                .into(),
+            platform_registered: p.map(|v| v.platform.as_str()).unwrap_or("unknown").into(),
+            peer_ip: actor.peer_ip.clone(),
+            operation: op.into(),
+            topic: topic.map(|s| s.chars().take(128).collect()),
+            subscription: sub.map(|s| s.chars().take(128).collect()),
+            outcome: outcome.into(),
+            detail,
+        });
+        let activity = if outcome == "success" && count > 0 {
+            p.zip(topic).map(|(v, t)| Activity {
+                principal: v.id.clone(),
+                application: v.application.clone(),
+                platform_registered: v.platform.clone(),
+                operation: op.into(),
+                topic: t.into(),
+                count,
+                at_ms: ts,
+            })
+        } else {
+            None
+        };
+        let event = Event {
+            id,
+            change,
+            audit,
+            activity,
+        };
+        if let Err(e) = self.wal.append(&event) {
+            self.failed = true;
+            eprintln!("WAL write failed: {e}");
+            return Err(Failure::new(
+                503,
+                "storage unavailable; outcome may be unknown",
+            ));
+        }
+        if self.apply(event).is_err() {
+            self.failed = true;
+            return Err(Failure::new(
+                503,
+                "state application failed; restart required",
+            ));
+        }
+        Ok(())
+    }
+    pub fn execute(&mut self, actor: Actor, cmd: Command) -> Result<Value> {
+        if self.failed {
+            return Err(Failure::new(503, "engine unavailable"));
+        }
+        let op = cmd.name();
+        let (t, s) = cmd.resource();
+        let topic = t.map(str::to_owned);
+        let sub = s.map(str::to_owned);
+        let result = match actor.principal.as_ref() {
+            None => Err(Failure::new(401, "authentication required")),
+            Some(p) if !cmd.allowed(p) => Err(Failure::new(403, "forbidden")),
+            Some(p) => self.plan(p, &cmd),
+        };
+        match result {
+            Ok((change, value, detail, count)) => {
+                if !matches!(&change, Change::Noop) || self.audit_enabled || count > 0 {
+                    self.record(&actor, RecordContext {
+                        op,
+                        topic: topic.as_deref(),
+                        sub: sub.as_deref(),
+                        outcome: "success",
+                        detail,
+                        change,
+                        count,
+                    })?;
+                }
+                Ok(value)
+            }
+            Err(e) => {
+                if self.audit_enabled {
+                    self.record(&actor, RecordContext {
+                        op,
+                        topic: topic.as_deref(),
+                        sub: sub.as_deref(),
+                        outcome: "denied_or_failed",
+                        detail: json!({"status": e.status}),
+                        change: Change::Noop,
+                        count: 0,
+                    })?;
+                }
+                Err(e)
+            }
+        }
+    }
+    fn lookup(&self, t: &str, s: &str) -> Result<(&Topic, &Subscription)> {
+        let t = self.topics.get(t).ok_or_else(missing)?;
+        let sub = t.subs.get(s).ok_or_else(missing)?;
+        Ok((t, sub))
+    }
+    fn plan(&self, p: &Principal, cmd: &Command) -> Result<(Change, Value, Value, u64)> {
+        let ts = now();
+        let noop = |value, detail, count| Ok((Change::Noop, value, detail, count));
+        let (topic, sub) = cmd.resource();
+        if topic.into_iter().chain(sub).any(|s| !valid(s)) {
+            return Err(bad("invalid destination/subscription name"));
+        }
+        match cmd {
+            Command::CreateTopic { topic } => {
+                if self.topics.contains_key(topic) {
+                    return Err(conflict("topic exists"));
+                }
+                if self.topics.len() >= 100 {
+                    return Err(Failure::new(429, "alpha topic limit"));
+                }
+                Ok((
+                    Change::Topic {
+                        topic: topic.clone(),
+                    },
+                    json!({"topic":topic}),
+                    json!({}),
+                    0,
+                ))
+            }
+            Command::CreateSubscription {
+                topic,
+                subscription,
+                mode,
+                max_attempts,
+                lease_ms,
+                retry_ms,
+            } => {
+                let t = self.topics.get(topic).ok_or_else(missing)?;
+                if t.subs.contains_key(subscription) {
+                    return Err(conflict("subscription exists"));
+                }
+                if t.subs.len() >= 100 {
+                    return Err(Failure::new(429, "alpha subscription limit"));
+                }
+                let policy = Policy {
+                    mode: *mode,
+                    max_attempts: max_attempts.unwrap_or(3),
+                    lease_ms: lease_ms.unwrap_or(30000),
+                    retry_ms: retry_ms.unwrap_or(1000),
+                };
+                if !(1..=20).contains(&policy.max_attempts)
+                    || !(100..=3600000).contains(&policy.lease_ms)
+                    || !(100..=60000).contains(&policy.retry_ms)
+                {
+                    return Err(bad("invalid retry or lease policy"));
+                }
+                Ok((
+                    Change::Subscription {
+                        topic: topic.clone(),
+                        subscription: subscription.clone(),
+                        policy,
+                    },
+                    json!({"subscription":subscription}),
+                    json!({}),
+                    0,
+                ))
+            }
+            Command::Publish {
+                topic,
+                idempotency_key,
+                payload,
+            } => {
+                if idempotency_key.is_empty() || idempotency_key.len() > 256 {
+                    return Err(bad("invalid idempotency key"));
+                }
+                if serde_json::to_vec(payload)
+                    .map_err(|_| bad("invalid payload"))?
+                    .len()
+                    > 256 * 1024
+                {
+                    return Err(Failure::new(413, "payload too large"));
+                }
+                let t = self.topics.get(topic).ok_or_else(missing)?;
+                if let Some(&offset) = t.dedup.get(idempotency_key) {
+                    let m = &t.messages[offset as usize];
+                    if &m.payload != payload {
+                        return Err(conflict("idempotency key conflict"));
+                    }
+                    return noop(
+                        json!({"id":m.id,"offset":offset,"duplicate":true}),
+                        json!({"id":m.id,"offset":offset,"duplicate":true}),
+                        0,
+                    );
+                }
+                if t.messages.len() >= 100000 {
+                    return Err(Failure::new(429, "alpha topic message limit"));
+                }
+                let offset = t.messages.len() as u64;
+                let id = format!("{}:{}", topic, offset);
+                let message = Message {
+                    offset,
+                    id: id.clone(),
+                    key: idempotency_key.clone(),
+                    payload: payload.clone(),
+                    published_ms: ts,
+                };
+                Ok((
+                    Change::Publish {
+                        topic: topic.clone(),
+                        message,
+                    },
+                    json!({"id":id,"offset":offset,"duplicate":false}),
+                    json!({"id":id,"offset":offset}),
+                    1,
+                ))
+            }
+            Command::Poll {
+                topic,
+                subscription,
+            } => {
+                let (t, s) = self.lookup(topic, subscription)?;
+                if s.policy.mode != Mode::Queue {
+                    return Err(bad("not a queue subscription"));
+                }
+                for m in &t.messages {
+                    let next = match s.deliveries.get(&m.offset) {
+                        None => Some(Delivery::Leased {
+                            attempt: 1,
+                            receipt: self.seq + 1,
+                            owner: p.id.clone(),
+                            until: ts + s.policy.lease_ms,
+                        }),
+                        Some(Delivery::Retry { attempt, ready }) if *ready <= ts => {
+                            Some(Delivery::Leased {
+                                attempt: *attempt + 1,
+                                receipt: self.seq + 1,
+                                owner: p.id.clone(),
+                                until: ts + s.policy.lease_ms,
+                            })
+                        }
+                        Some(Delivery::Leased { attempt, until, .. }) if *until <= ts => {
+                            Some(Self::retry(&s.policy, *attempt, ts))
+                        }
+                        _ => None,
+                    };
+                    if let Some(delivery) = next {
+                        let value = match &delivery {
+                            Delivery::Leased {
+                                attempt,
+                                receipt,
+                                until,
+                                ..
+                            } => {
+                                json!({"message":m,"attempt":attempt,"receipt":receipt,"lease_until_ms":until})
+                            }
+                            _ => json!({"message":null,"maintenance":true}),
+                        };
+                        let count = if matches!(&delivery, Delivery::Leased { .. }) {
+                            1
+                        } else {
+                            0
+                        };
+                        let detail = json!({"offset":m.offset,"transition":match &delivery{Delivery::Leased{..}=>"leased",Delivery::Retry{..}=>"retry",Delivery::Dlq{..}=>"dlq",_=>"done"}});
+                        return Ok((
+                            Change::Delivery {
+                                topic: topic.clone(),
+                                subscription: subscription.clone(),
+                                offset: m.offset,
+                                delivery,
+                            },
+                            value,
+                            detail,
+                            count,
+                        ));
+                    }
+                }
+                noop(json!({"message":null}), json!({}), 0)
+            }
+            Command::Ack {
+                topic,
+                subscription,
+                offset,
+                receipt,
+            }
+            | Command::Nack {
+                topic,
+                subscription,
+                offset,
+                receipt,
+            } => {
+                let (_, s) = self.lookup(topic, subscription)?;
+                if s.policy.mode != Mode::Queue {
+                    return Err(bad("not a queue subscription"));
+                }
+                let attempt = match s.deliveries.get(offset) {
+                    Some(Delivery::Leased {
+                        attempt,
+                        receipt: r,
+                        owner,
+                        until,
+                    }) if r == receipt && owner == &p.id && *until > ts => *attempt,
+                    _ => return Err(conflict("stale or unauthorized receipt")),
+                };
+                let delivery = if matches!(cmd, Command::Ack { .. }) {
+                    Delivery::Done
+                } else {
+                    Self::retry(&s.policy, attempt, ts)
+                };
+                let detail = json!({"offset":offset,"transition":match &delivery{Delivery::Done=>"done",Delivery::Retry{..}=>"retry",_=>"dlq"}});
+                Ok((
+                    Change::Delivery {
+                        topic: topic.clone(),
+                        subscription: subscription.clone(),
+                        offset: *offset,
+                        delivery,
+                    },
+                    detail.clone(),
+                    detail,
+                    1,
+                ))
+            }
+            Command::Fetch {
+                topic,
+                subscription,
+                limit,
+            } => {
+                let (t, s) = self.lookup(topic, subscription)?;
+                if s.policy.mode != Mode::Stream {
+                    return Err(bad("not a stream subscription"));
+                }
+                let start = s.cursor as usize;
+                let end = (start + limit.unwrap_or(10).clamp(1, 50)).min(t.messages.len());
+                noop(
+                    json!({"cursor":s.cursor,"next":end,"messages":&t.messages[start..end]}),
+                    json!({"from":start,"next":end}),
+                    (end - start) as u64,
+                )
+            }
+            Command::Commit {
+                topic,
+                subscription,
+                expected,
+                next,
+            }
+            | Command::ResetOffset {
+                topic,
+                subscription,
+                expected,
+                next,
+            } => {
+                let (t, s) = self.lookup(topic, subscription)?;
+                if s.policy.mode != Mode::Stream {
+                    return Err(bad("not a stream subscription"));
+                }
+                if *expected != s.cursor {
+                    return Err(conflict("cursor changed"));
+                }
+                if *next > t.messages.len() as u64
+                    || matches!(cmd, Command::Commit { .. }) && next < expected
+                {
+                    return Err(bad("invalid cursor"));
+                }
+                let detail = json!({"previous":s.cursor,"next":next});
+                Ok((
+                    Change::Cursor {
+                        topic: topic.clone(),
+                        subscription: subscription.clone(),
+                        next: *next,
+                    },
+                    detail.clone(),
+                    detail,
+                    1,
+                ))
+            }
+            Command::Redrive {
+                topic,
+                subscription,
+                offset,
+            } => {
+                let (_, s) = self.lookup(topic, subscription)?;
+                if !matches!(s.deliveries.get(offset), Some(Delivery::Dlq { .. })) {
+                    return Err(conflict("not in DLQ"));
+                }
+                Ok((
+                    Change::Delivery {
+                        topic: topic.clone(),
+                        subscription: subscription.clone(),
+                        offset: *offset,
+                        delivery: Delivery::Retry {
+                            attempt: 0,
+                            ready: ts,
+                        },
+                    },
+                    json!({"offset":offset,"redriven":true}),
+                    json!({"offset":offset}),
+                    1,
+                ))
+            }
+            Command::Overview => noop(self.overview(ts), json!({}), 0),
+            Command::Audit { limit } => {
+                let n = limit.unwrap_or(100).clamp(1, 1000);
+                noop(
+                    json!({"enabled":self.audit_enabled,"events":self.audits.iter().rev().take(n).collect::<Vec<_>>()}),
+                    json!({}),
+                    0,
+                )
+            }
+        }
+    }
+    fn retry(p: &Policy, attempt: u32, ts: u64) -> Delivery {
+        if attempt >= p.max_attempts {
+            Delivery::Dlq { attempt }
+        } else {
+            Delivery::Retry {
+                attempt,
+                ready: ts.saturating_add(
+                    p.retry_ms
+                        .saturating_mul(1u64 << attempt.saturating_sub(1))
+                        .min(3600000),
+                ),
+            }
+        }
+    }
+    fn overview(&self, ts: u64) -> Value {
+        let mut subs = Vec::new();
+        let mut topics = Vec::new();
+        for (name, t) in &self.topics {
+            topics.push(
+                json!({"topic":name,"messages":t.messages.len(),"subscriptions":t.subs.len()}),
+            );
+            for (sn, s) in &t.subs {
+                let (mut ready, mut inflight, mut retry, mut done, mut dlq, mut overdue) =
+                    (0, 0, 0, 0, 0, 0);
+                let mut dlq_offsets = Vec::new();
+                let mut oldest = None;
+                for m in &t.messages {
+                    let pending = if s.policy.mode == Mode::Stream {
+                        m.offset >= s.cursor
+                    } else {
+                        match s.deliveries.get(&m.offset) {
+                            None => {
+                                ready += 1;
+                                true
+                            }
+                            Some(Delivery::Leased { until, .. }) => {
+                                inflight += 1;
+                                if *until <= ts {
+                                    overdue += 1;
+                                }
+                                true
+                            }
+                            Some(Delivery::Retry { .. }) => {
+                                retry += 1;
+                                true
+                            }
+                            Some(Delivery::Done) => {
+                                done += 1;
+                                false
+                            }
+                            Some(Delivery::Dlq { .. }) => {
+                                dlq += 1;
+                                if dlq_offsets.len() < 100 {
+                                    dlq_offsets.push(m.offset);
+                                }
+                                false
+                            }
+                        }
+                    };
+                    if pending && oldest.is_none() {
+                        oldest = Some(ts.saturating_sub(m.published_ms));
+                    }
+                }
+                let lag = if s.policy.mode == Mode::Stream {
+                    t.messages.len() as u64 - s.cursor
+                } else {
+                    ready + inflight + retry
+                };
+                subs.push(json!({"topic":name,"subscription":sn,"mode":s.policy.mode,"cursor":s.cursor,"lag":lag,"ready":ready,"inflight":inflight,"retry":retry,"acked":done,"dlq":dlq,"overdue":overdue,"oldest_pending_ms":oldest.unwrap_or(0),"dlq_offsets_sample":dlq_offsets}));
+            }
+        }
+        json!({"node":"local","mode":"single_node_alpha","audit_enabled":self.audit_enabled,"topics":topics,"subscriptions":subs,"applications":self.activity.values().collect::<Vec<_>>()})
+    }
+    pub fn metrics(&self) -> Result<String> {
+        if self.failed {
+            return Err(Failure::new(503, "engine unavailable"));
+        }
+        let overview = self.overview(now());
+        let mut out = String::new();
+        for (name, field) in [
+            ("nexus_subscription_pending_messages", "lag"),
+            ("nexus_subscription_ready_messages", "ready"),
+            ("nexus_subscription_inflight_messages", "inflight"),
+            ("nexus_subscription_retry_messages", "retry"),
+            ("nexus_subscription_dlq_messages", "dlq"),
+            ("nexus_subscription_overdue_leases", "overdue"),
+            (
+                "nexus_subscription_oldest_pending_milliseconds",
+                "oldest_pending_ms",
+            ),
+        ] {
+            out.push_str(&format!("# TYPE {name} gauge\n"));
+            for s in overview["subscriptions"].as_array().unwrap() {
+                out.push_str(&format!(
+                    "{}{{topic=\"{}\",subscription=\"{}\"}} {}\n",
+                    name,
+                    s["topic"].as_str().unwrap(),
+                    s["subscription"].as_str().unwrap(),
+                    s[field]
+                ));
+            }
+        }
+        out.push_str("# TYPE nexus_application_operations_total counter\n");
+        for a in self.activity.values() {
+            out.push_str(&format!("nexus_application_operations_total{{principal=\"{}\",topic=\"{}\",operation=\"{}\"}} {}\n",a.principal,a.topic,a.operation,a.count));
+        }
+        out.push_str(&format!(
+            "# TYPE nexus_wal_events_total counter\nnexus_wal_events_total {}\n",
+            self.seq
+        ));
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        sync::atomic::{AtomicU64, Ordering},
+        time::Duration,
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    struct Temp(std::path::PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "nexusmq-{}-{}-{}",
+                std::process::id(),
+                now(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn actor(role: Role, id: &str) -> Actor {
+        Actor {
+            principal: Some(Principal {
+                id: id.into(),
+                application: id.into(),
+                platform: "test".into(),
+                role,
+                destinations: vec!["*".into()],
+                token_env: "TEST".into(),
+            }),
+            peer_ip: "127.0.0.1".into(),
+        }
+    }
+    fn run(e: &mut Engine, role: Role, id: &str, v: Value) -> Value {
+        match e.execute(actor(role, id), serde_json::from_value(v).unwrap()) {
+            Ok(v) => v,
+            Err(e) => panic!("{}: {}", e.status, e.message),
+        }
+    }
+    fn setup(e: &mut Engine) {
+        run(
+            e,
+            Role::Admin,
+            "admin",
+            json!({"op":"create_topic","topic":"payments"}),
+        );
+        for (s, m) in [("queue", "queue"), ("stream", "stream")] {
+            run(
+                e,
+                Role::Admin,
+                "admin",
+                json!({"op":"create_subscription","topic":"payments","subscription":s,"mode":m,"max_attempts":2,"lease_ms":100,"retry_ms":100}),
+            );
+        }
+    }
+    fn publish(e: &mut Engine, payload: i32) -> Value {
+        run(
+            e,
+            Role::Publisher,
+            "publisher",
+            json!({"op":"publish","topic":"payments","idempotency_key":"k1","payload":payload}),
+        )
+    }
+    #[test]
+    fn replay_and_idempotency() {
+        let dir = Temp::new();
+        {
+            let mut e = Engine::open(&dir.0, true).unwrap();
+            setup(&mut e);
+            assert_eq!(publish(&mut e, 5)["duplicate"], false);
+            assert_eq!(publish(&mut e, 5)["duplicate"], true);
+            let err = e.execute(
+                actor(Role::Publisher, "publisher"),
+                serde_json::from_value(
+                    json!({"op":"publish","topic":"payments","idempotency_key":"k1","payload":6}),
+                )
+                .unwrap(),
+            );
+            assert!(matches!(err, Err(Failure { status: 409, .. })));
+        }
+        let mut e = Engine::open(&dir.0, true).unwrap();
+        assert_eq!(publish(&mut e, 5)["duplicate"], true);
+        let result = run(&mut e, Role::Viewer, "viewer", json!({"op":"overview"}));
+        assert_eq!(result["topics"][0]["messages"], 1);
+        assert!(e
+            .metrics()
+            .unwrap_or_else(|_| panic!("metrics failed"))
+            .contains("nexus_subscription_pending_messages"));
+    }
+    #[test]
+    fn retry_dlq_and_redrive() {
+        let dir = Temp::new();
+        let mut e = Engine::open(&dir.0, true).unwrap();
+        setup(&mut e);
+        publish(&mut e, 5);
+        let poll = json!({"op":"poll","topic":"payments","subscription":"queue"});
+        let a = run(&mut e, Role::Consumer, "worker", poll.clone());
+        let r = a["receipt"].as_u64().unwrap();
+        let nack = |receipt| json!({"op":"nack","topic":"payments","subscription":"queue","offset":0,"receipt":receipt});
+        run(&mut e, Role::Consumer, "worker", nack(r));
+        std::thread::sleep(Duration::from_millis(130));
+        let b = run(&mut e, Role::Consumer, "worker", poll.clone());
+        assert_eq!(b["attempt"], 2);
+        run(
+            &mut e,
+            Role::Consumer,
+            "worker",
+            nack(b["receipt"].as_u64().unwrap()),
+        );
+        assert_eq!(
+            run(&mut e, Role::Consumer, "worker", poll.clone())["message"],
+            Value::Null
+        );
+        run(
+            &mut e,
+            Role::Admin,
+            "admin",
+            json!({"op":"redrive","topic":"payments","subscription":"queue","offset":0}),
+        );
+        let c = run(&mut e, Role::Consumer, "worker", poll);
+        let receipt = c["receipt"].as_u64().unwrap();
+        assert_ne!(receipt, r);
+        run(
+            &mut e,
+            Role::Consumer,
+            "worker",
+            json!({"op":"ack","topic":"payments","subscription":"queue","offset":0,"receipt":receipt}),
+        );
+    }
+    #[test]
+    fn stream_and_authorization() {
+        let dir = Temp::new();
+        let mut e = Engine::open(&dir.0, true).unwrap();
+        setup(&mut e);
+        publish(&mut e, 5);
+        let fetch = run(
+            &mut e,
+            Role::Consumer,
+            "worker",
+            json!({"op":"fetch","topic":"payments","subscription":"stream"}),
+        );
+        assert_eq!(fetch["messages"][0]["payload"], 5);
+        let v =
+            json!({"op":"commit","topic":"payments","subscription":"stream","expected":0,"next":1});
+        run(&mut e, Role::Consumer, "worker", v);
+        let reset = json!({"op":"reset_offset","topic":"payments","subscription":"stream","expected":1,"next":0});
+        let denied = e.execute(
+            actor(Role::Viewer, "viewer"),
+            serde_json::from_value(reset.clone()).unwrap(),
+        );
+        assert!(matches!(denied, Err(Failure { status: 403, .. })));
+        run(&mut e, Role::Admin, "admin", reset);
+        let audit = run(&mut e, Role::Auditor, "auditor", json!({"op":"audit"}));
+        assert!(audit["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["outcome"] == "denied_or_failed"));
+    }
+    #[test]
+    fn partial_tail_recovery() {
+        use std::io::Write;
+        let dir = Temp::new();
+        {
+            let mut e = Engine::open(&dir.0, false).unwrap();
+            setup(&mut e);
+            publish(&mut e, 5);
+        }
+        let path = dir.0.join("events.wal");
+        let length = fs::metadata(&path).unwrap().len();
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&[1, 2, 3]).unwrap();
+            f.sync_all().unwrap();
+        }
+        let mut e = Engine::open(&dir.0, false).unwrap();
+        assert_eq!(fs::metadata(path).unwrap().len(), length);
+        assert_eq!(publish(&mut e, 5)["duplicate"], true);
+    }
+}
