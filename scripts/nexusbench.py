@@ -43,6 +43,27 @@ class Client:
             raise RuntimeError(f'{op}: HTTP {response.status}: {data[:300]!r}')
         return json.loads(data), elapsed
 
+    def group_commit_metrics(self):
+        self.conn.request('GET', '/metrics', headers={
+            'Authorization': 'Bearer ' + self.env['NEXUS_METRICS_TOKEN'],
+        })
+        response = self.conn.getresponse()
+        data = response.read().decode('utf-8')
+        require(response.status == 200, f'metrics HTTP {response.status}')
+        names = {'nexus_wal_syncs_total', 'nexus_wal_synced_events_total',
+                 'nexus_wal_sync_duration_seconds_total', 'nexus_wal_max_batch_events'}
+        result = {}
+        for line in data.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[0] in names:
+                result[fields[0]] = float(fields[1]) if fields[0].endswith('seconds_total') else int(fields[1])
+        if result:
+            require(set(result) == names, 'incomplete WAL metrics')
+            syncs = result['nexus_wal_syncs_total']
+            require(syncs > 0, 'no successful WAL sync')
+            result['events_per_sync'] = round(result['nexus_wal_synced_events_total'] / syncs, 4)
+        return result
+
 
 def stats(samples, elapsed, messages=None):
     ordered = sorted(samples)
@@ -218,6 +239,7 @@ def run_case(args, workers):
             result['integrity'] = 'PASS'
             result['wal_bytes'] = (directory / 'events.wal').stat().st_size
             result['broker_process'] = proc_stats(process.pid)
+            result['group_commit'] = admin.group_commit_metrics()
             return result
 
 
@@ -242,11 +264,13 @@ def main():
             parser.error(f'missing {path} in project')
     if args.data_root is not None:
         args.data_root = args.data_root.resolve(strict=True)
-    report = {'benchmark': 'NexusBench alpha.1 baseline', 'timestamp_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    report = {'benchmark': 'NexusBench baseline-compatible (WAL metrics after timed stages)', 'timestamp_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'platform': platform.platform(), 'architecture': platform.machine(), 'logical_cpus': os.cpu_count(),
               'payload_json_bytes': args.payload_bytes, 'stream_batch_limit': args.batch, 'audit_enabled': True,
               'data_root': str(args.data_root or tempfile.gettempdir()), 'protocol': 'HTTP/1.1 loopback, keep-alive',
-              'latency_scope': 'client request/response, not live publish-to-delivery; nearest-rank percentiles', 'cases': []}
+              'latency_scope': 'client request/response, not live publish-to-delivery; nearest-rank percentiles',
+              'group_commit_env': {'max_batch': os.environ.get('NEXUS_GROUP_MAX_BATCH'),
+                                   'wait_us': os.environ.get('NEXUS_GROUP_WAIT_US')}, 'cases': []}
     for workers in args.workers:
         print(f'Case: {workers} producers / {args.messages} messages / {args.payload_bytes} bytes', flush=True)
         report['cases'].append(run_case(args, workers))

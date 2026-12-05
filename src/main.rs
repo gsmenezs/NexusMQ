@@ -1,4 +1,5 @@
 mod engine;
+mod group_commit;
 mod wal;
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, State},
@@ -8,19 +9,23 @@ use axum::{
     Json, Router,
 };
 use engine::{Actor, Command, Engine, Failure, Principal, Role};
+use group_commit::{CommandJob, Settings, Work, CAPACITY};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        mpsc::{SyncSender, TrySendError},
+        Arc,
+    },
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::Semaphore;
+use tokio::sync::{oneshot, Semaphore};
 
 #[derive(Clone)]
 struct App {
-    engine: Arc<Mutex<Engine>>,
+    worker: SyncSender<Work>,
     principals: Arc<Vec<(Principal, [u8; 32])>>,
     capacity: Arc<Semaphore>,
 }
@@ -49,6 +54,12 @@ fn error(f: Failure) -> Response {
     )
         .into_response()
 }
+fn admission_error(failure: TrySendError<Work>) -> Response {
+    match failure {
+        TrySendError::Full(_) => error(Failure::new(503, "busy; retry with backoff")),
+        TrySendError::Disconnected(_) => error(Failure::new(503, "worker unavailable")),
+    }
+}
 async fn command(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -57,22 +68,26 @@ async fn command(
 ) -> Response {
     let actor = app.authenticate(&headers, peer);
     let permit = match app.capacity.clone().try_acquire_owned() {
-        Ok(p) => p,
+        Ok(permit) => permit,
         Err(_) => return error(Failure::new(503, "busy; retry with backoff")),
     };
-    match tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let mut engine = app
-            .engine
-            .lock()
-            .map_err(|_| Failure::new(503, "engine unavailable"))?;
-        engine.execute(actor, cmd)
-    })
-    .await
-    {
+    let (reply, receiver) = oneshot::channel();
+    let work = Work::Command(Box::new(CommandJob {
+        actor,
+        command: cmd,
+        reply,
+        permit,
+    }));
+    if let Err(failure) = app.worker.try_send(work) {
+        return admission_error(failure);
+    }
+    match receiver.await {
         Ok(Ok(value)) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-        Ok(Err(e)) => error(e),
-        Err(_) => error(Failure::new(503, "worker unavailable")),
+        Ok(Err(failure)) => error(failure),
+        Err(_) => error(Failure::new(
+            503,
+            "worker unavailable; outcome may be unknown",
+        )),
     }
 }
 async fn metrics(
@@ -87,19 +102,15 @@ async fn metrics(
         _ => return error(Failure::new(403, "forbidden")),
     }
     let permit = match app.capacity.clone().try_acquire_owned() {
-        Ok(p) => p,
+        Ok(permit) => permit,
         Err(_) => return error(Failure::new(503, "busy")),
     };
-    match tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        app.engine
-            .lock()
-            .map_err(|_| Failure::new(503, "engine unavailable"))
-            .and_then(|e| e.metrics())
-    })
-    .await
-    {
-        Ok(Ok(s)) => (
+    let (reply, receiver) = oneshot::channel();
+    if let Err(failure) = app.worker.try_send(Work::Metrics { reply, permit }) {
+        return admission_error(failure);
+    }
+    match receiver.await {
+        Ok(Ok(value)) => (
             [
                 (
                     header::CONTENT_TYPE,
@@ -107,10 +118,10 @@ async fn metrics(
                 ),
                 (header::CACHE_CONTROL, "no-store"),
             ],
-            s,
+            value,
         )
             .into_response(),
-        Ok(Err(e)) => error(e),
+        Ok(Err(failure)) => error(failure),
         Err(_) => error(Failure::new(503, "worker unavailable")),
     }
 }
@@ -177,10 +188,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let data = std::env::var("NEXUS_DATA").unwrap_or_else(|_| "data".into());
     let engine = Engine::open(std::path::Path::new(&data), audit)?;
+    let worker = group_commit::start(engine, Settings::from_env()?)?;
     let state = App {
-        engine: Arc::new(Mutex::new(engine)),
+        worker,
         principals: Arc::new(resolved),
-        capacity: Arc::new(Semaphore::new(32)),
+        capacity: Arc::new(Semaphore::new(CAPACITY)),
     };
     let app = Router::new()
         .route("/", get(index))

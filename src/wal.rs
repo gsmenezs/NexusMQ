@@ -4,12 +4,20 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
+    time::Instant,
 };
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"NXWAL001";
 pub struct Wal {
     file: File,
     failed: bool,
+    pending: u64,
+    syncs: u64,
+    synced_events: u64,
+    sync_seconds: f64,
+    max_batch: u64,
+    #[cfg(test)]
+    fail_next_sync: bool,
 }
 impl Wal {
     pub fn open<T: DeserializeOwned>(dir: &Path) -> io::Result<(Self, Vec<T>)> {
@@ -73,11 +81,20 @@ impl Wal {
             events.push(serde_json::from_slice(&data).map_err(io::Error::other)?);
             pos += 8 + size as u64;
         }
+        // Make complete recovered records durable before they can be observed again.
+        file.sync_all()?;
         file.seek(SeekFrom::End(0))?;
         Ok((
             Self {
                 file,
                 failed: false,
+                pending: 0,
+                syncs: 0,
+                synced_events: 0,
+                sync_seconds: 0.0,
+                max_batch: 0,
+                #[cfg(test)]
+                fail_next_sync: false,
             },
             events,
         ))
@@ -93,12 +110,59 @@ impl Wal {
         let result = (|| {
             self.file.write_all(&(data.len() as u32).to_le_bytes())?;
             self.file.write_all(&crc32fast::hash(&data).to_le_bytes())?;
-            self.file.write_all(&data)?;
-            self.file.sync_all()
+            self.file.write_all(&data)
         })();
         if result.is_err() {
             self.failed = true;
+        } else {
+            self.pending += 1;
         }
         result
+    }
+    /// A successful return establishes durability for every pending record.
+    pub fn sync_pending(&mut self) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other("WAL unavailable"));
+        }
+        if self.pending == 0 {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_sync) {
+            self.failed = true;
+            return Err(io::Error::other("injected sync failure"));
+        }
+        let start = Instant::now();
+        if let Err(error) = self.file.sync_all() {
+            self.failed = true;
+            return Err(error);
+        }
+        self.sync_seconds += start.elapsed().as_secs_f64();
+        self.syncs = self.syncs.saturating_add(1);
+        self.synced_events = self.synced_events.saturating_add(self.pending);
+        self.max_batch = self.max_batch.max(self.pending);
+        self.pending = 0;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn inject_sync_failure(&mut self) {
+        self.fail_next_sync = true;
+    }
+
+    pub fn metrics(&self) -> String {
+        format!(
+            concat!(
+                "# TYPE nexus_wal_syncs_total counter\n",
+                "nexus_wal_syncs_total {}\n",
+                "# TYPE nexus_wal_synced_events_total counter\n",
+                "nexus_wal_synced_events_total {}\n",
+                "# TYPE nexus_wal_sync_duration_seconds_total counter\n",
+                "nexus_wal_sync_duration_seconds_total {}\n",
+                "# TYPE nexus_wal_max_batch_events gauge\n",
+                "nexus_wal_max_batch_events {}\n"
+            ),
+            self.syncs, self.synced_events, self.sync_seconds, self.max_batch
+        )
     }
 }
