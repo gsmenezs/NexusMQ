@@ -9,7 +9,8 @@ use std::{
 };
 
 const LEGACY: &[u8; 8] = b"NXWAL001";
-const GUARD: &[u8; 8] = b"NXWAL002";
+const GUARD_V1: &[u8; 8] = b"NXWAL002";
+const GUARD: &[u8; 8] = b"NXWAL003";
 const SEGMENT: &[u8; 8] = b"NXSEG001";
 const HEADER: u64 = 32;
 const FRAME_HEADER: u64 = 12;
@@ -89,6 +90,7 @@ fn read_segment<T: DeserializeOwned>(
     id: u64,
     first: u64,
     active: bool,
+    allow_compact: bool,
     events: &mut Vec<T>,
 ) -> io::Result<u64> {
     let len = file.metadata()?.len();
@@ -119,6 +121,9 @@ fn read_segment<T: DeserializeOwned>(
         file.read_exact(&mut data)?;
         if crc32fast::hash(&data) != crc {
             return Err(invalid("binary WAL checksum mismatch"));
+        }
+        if !allow_compact && data.first() == Some(&binary::V2) {
+            return Err(invalid("compact frame under v1 guard"));
         }
         events.push(binary::decode(&data)?);
         pos += FRAME_HEADER + u64::from(size);
@@ -216,6 +221,13 @@ fn list_segments(dir: &Path) -> io::Result<Vec<u64>> {
     Ok(ids)
 }
 
+/// Exclusive end of the validated logical WAL prefix, excluding segment headers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Watermark {
+    pub records: u64,
+    pub frame_bytes: u64,
+}
+
 pub struct Wal {
     _guard: File,
     file: File,
@@ -223,11 +235,16 @@ pub struct Wal {
     target: u64,
     segment_id: u64,
     position: u64,
-    records: u64,
+    appended: Watermark,
+    durable: Watermark,
     sealed_bytes: u64,
     active_dirty: bool,
     failed: bool,
     pending: u64,
+    pending_bytes: u64,
+    synced_bytes: u64,
+    max_batch_bytes: u64,
+    last_batch_bytes: u64,
     syncs: u64,
     synced_events: u64,
     sync_seconds: f64,
@@ -283,7 +300,7 @@ impl Wal {
             guard.seek(SeekFrom::Start(0))?;
             guard.write_all(GUARD)?;
             guard.sync_all()?;
-        } else if &magic != GUARD {
+        } else if &magic != GUARD && &magic != GUARD_V1 {
             return Err(invalid("unknown WAL guard; refusing recovery"));
         }
         if staging.exists() {
@@ -307,7 +324,14 @@ impl Wal {
                 .write(true)
                 .open(segment_path(&final_dir, id))?;
             let first = events.len() as u64;
-            let end = read_segment(&mut file, id, first, active, &mut events)?;
+            let end = read_segment(
+                &mut file,
+                id,
+                first,
+                active,
+                &magic != GUARD_V1,
+                &mut events,
+            )?;
             if active {
                 active_file = Some(file);
                 position = end;
@@ -323,7 +347,29 @@ impl Wal {
         // Also make a previously completed rename durable before serving requests.
         sync_dir(&final_dir)?;
         sync_dir(dir)?;
+        // Old segments are replayed before changing the guard. Existing frames
+        // remain byte-for-byte intact; only new frames use the compact codec.
+        // Do not expose the writer until the incompatible guard is durable.
+        if &magic == GUARD_V1 {
+            guard.seek(SeekFrom::Start(0))?;
+            guard.write_all(GUARD)?;
+            guard.sync_all()?;
+        }
         let records = events.len() as u64;
+        let frame_bytes = sealed_bytes
+            .checked_add(position)
+            .and_then(|total| {
+                segment_id
+                    .checked_add(1)
+                    .and_then(|count| count.checked_mul(HEADER))
+                    .and_then(|headers| total.checked_sub(headers))
+            })
+            .ok_or_else(|| invalid("WAL byte position overflow"))?;
+        // Recovery validates and syncs the retained prefix before serving requests.
+        let recovered = Watermark {
+            records,
+            frame_bytes,
+        };
         Ok((
             Self {
                 _guard: guard,
@@ -332,11 +378,16 @@ impl Wal {
                 target,
                 segment_id,
                 position,
-                records,
+                appended: recovered,
+                durable: recovered,
                 sealed_bytes,
                 active_dirty: false,
                 failed: false,
                 pending: 0,
+                pending_bytes: 0,
+                synced_bytes: 0,
+                max_batch_bytes: 0,
+                last_batch_bytes: 0,
                 syncs: 0,
                 synced_events: 0,
                 sync_seconds: 0.0,
@@ -369,7 +420,7 @@ impl Wal {
             .segment_id
             .checked_add(1)
             .ok_or_else(|| invalid("segment sequence exhausted"))?;
-        let file = create_segment(&self.dir, id, self.records)?;
+        let file = create_segment(&self.dir, id, self.appended.records)?;
         self.sealed_bytes += self.position;
         self.file = file;
         self.segment_id = id;
@@ -384,13 +435,26 @@ impl Wal {
         let result = (|| {
             let data = binary::encode(value)?;
             let bytes = FRAME_HEADER + data.len() as u64;
+            let next = Watermark {
+                records: self
+                    .appended
+                    .records
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("WAL record position exhausted"))?,
+                frame_bytes: self
+                    .appended
+                    .frame_bytes
+                    .checked_add(bytes)
+                    .ok_or_else(|| invalid("WAL byte position exhausted"))?,
+            };
             if self.position > HEADER && self.position + bytes > self.target {
                 self.rotate()?;
             }
             write_frame(&mut self.file, &data)?;
             self.position += bytes;
-            self.records += 1;
+            self.appended = next;
             self.pending += 1;
+            self.pending_bytes += bytes;
             self.active_dirty = true;
             Ok(())
         })();
@@ -403,6 +467,16 @@ impl Wal {
         if self.failed {
             return Err(io::Error::other("WAL unavailable"));
         }
+        if self.appended.records.checked_sub(self.durable.records) != Some(self.pending)
+            || self
+                .appended
+                .frame_bytes
+                .checked_sub(self.durable.frame_bytes)
+                != Some(self.pending_bytes)
+        {
+            self.failed = true;
+            return Err(invalid("WAL watermark accounting mismatch"));
+        }
         if self.pending == 0 {
             return Ok(());
         }
@@ -412,8 +486,24 @@ impl Wal {
         }
         self.synced_events = self.synced_events.saturating_add(self.pending);
         self.max_batch = self.max_batch.max(self.pending);
+        self.synced_bytes = self.synced_bytes.saturating_add(self.pending_bytes);
+        self.max_batch_bytes = self.max_batch_bytes.max(self.pending_bytes);
+        self.last_batch_bytes = self.pending_bytes;
+        // Rotation may sync earlier segments, but the logical group watermark
+        // advances only after every frame in the group is successfully synced.
+        self.durable = self.appended;
         self.pending = 0;
+        self.pending_bytes = 0;
         Ok(())
+    }
+    pub fn pending_bytes(&self) -> u64 {
+        self.pending_bytes
+    }
+    pub(crate) fn append_watermark(&self) -> Watermark {
+        self.appended
+    }
+    pub(crate) fn durable_watermark(&self) -> Watermark {
+        self.durable
     }
     #[cfg(test)]
     pub fn inject_sync_failure(&mut self) {
@@ -428,8 +518,19 @@ impl Wal {
             "# TYPE nexus_wal_segments gauge\nnexus_wal_segments {}\n",
             "# TYPE nexus_wal_segment_bytes gauge\nnexus_wal_segment_bytes {}\n",
             "# TYPE nexus_wal_active_segment_bytes gauge\nnexus_wal_active_segment_bytes {}\n",
-            "# TYPE nexus_wal_segment_rotations_total counter\nnexus_wal_segment_rotations_total {}\n"
-        ), self.syncs, self.synced_events, self.sync_seconds, self.max_batch, self.segment_id + 1, self.sealed_bytes + self.position, self.position, self.rotations)
+            "# TYPE nexus_wal_segment_rotations_total counter\nnexus_wal_segment_rotations_total {}\n",
+            "# TYPE nexus_wal_synced_bytes_total counter\nnexus_wal_synced_bytes_total {}\n",
+            "# TYPE nexus_wal_max_batch_bytes gauge\nnexus_wal_max_batch_bytes {}\n",
+            "# TYPE nexus_wal_last_batch_bytes gauge\nnexus_wal_last_batch_bytes {}\n",
+            "# TYPE nexus_wal_append_watermark_records gauge\nnexus_wal_append_watermark_records {}\n",
+            "# TYPE nexus_wal_durable_watermark_records gauge\nnexus_wal_durable_watermark_records {}\n",
+            "# TYPE nexus_wal_append_watermark_bytes gauge\nnexus_wal_append_watermark_bytes {}\n",
+            "# TYPE nexus_wal_durable_watermark_bytes gauge\nnexus_wal_durable_watermark_bytes {}\n",
+            "# TYPE nexus_wal_pending_records gauge\nnexus_wal_pending_records {}\n",
+            "# TYPE nexus_wal_pending_bytes gauge\nnexus_wal_pending_bytes {}\n"
+        ), self.syncs, self.synced_events, self.sync_seconds, self.max_batch, self.segment_id + 1, self.sealed_bytes + self.position, self.position, self.rotations, self.synced_bytes, self.max_batch_bytes, self.last_batch_bytes,
+            self.appended.records, self.durable.records, self.appended.frame_bytes, self.durable.frame_bytes,
+            self.pending, self.pending_bytes)
     }
 }
 
@@ -475,6 +576,155 @@ mod tests {
     }
     fn large(i: u64) -> Value {
         json!({"i":i,"payload":"x".repeat(40_000)})
+    }
+    #[test]
+    fn watermarks_across_rotation_failure_and_recovery() {
+        let tmp = Temp::new();
+        let committed;
+        {
+            let (mut wal, _) = Wal::open_with_target::<Value>(&tmp.0, MIN_SEGMENT).unwrap();
+            assert_eq!(wal.append_watermark(), Watermark::default());
+            wal.append(&large(0)).unwrap();
+            wal.sync_pending().unwrap();
+            committed = wal.durable_watermark();
+            assert_eq!(committed.records, 1);
+            wal.append(&large(1)).unwrap();
+            wal.append(&large(2)).unwrap(); // rotation syncs the preceding segment
+            assert_eq!(wal.append_watermark().records, 3);
+            assert_eq!(wal.durable_watermark(), committed);
+            assert_eq!(
+                wal.append_watermark().frame_bytes - committed.frame_bytes,
+                wal.pending_bytes()
+            );
+            wal.inject_sync_failure();
+            assert!(wal.sync_pending().is_err());
+            assert_eq!(wal.durable_watermark(), committed);
+            assert!(wal.sync_pending().is_err());
+        }
+        let (mut wal, events) = Wal::open_with_target::<Value>(&tmp.0, MIN_SEGMENT).unwrap();
+        // Process-level injected failure: complete frames remain readable.
+        assert_eq!(events, vec![large(0), large(1), large(2)]);
+        let recovered = wal.durable_watermark();
+        assert_eq!(recovered, wal.append_watermark());
+        assert_eq!(recovered.records, 3);
+        assert_eq!(
+            recovered.frame_bytes,
+            wal.sealed_bytes + wal.position - HEADER * (wal.segment_id + 1)
+        );
+        assert_eq!(wal.synced_events, 0);
+        assert_eq!(wal.synced_bytes, 0);
+        wal.sync_pending().unwrap();
+        assert_eq!(wal.durable_watermark(), recovered);
+        wal.append(&large(3)).unwrap();
+        wal.sync_pending().unwrap();
+        assert_eq!(wal.durable_watermark(), wal.append_watermark());
+        assert_eq!(wal.durable_watermark().records, 4);
+        assert_eq!(
+            wal.durable_watermark().frame_bytes - recovered.frame_bytes,
+            wal.synced_bytes
+        );
+    }
+    #[test]
+    fn watermark_rejects_inconsistent_pending_accounting() {
+        let tmp = Temp::new();
+        let (mut wal, _) = Wal::open_with_target::<Value>(&tmp.0, MIN_SEGMENT).unwrap();
+        wal.append(&json!({"id":1})).unwrap();
+        wal.pending_bytes += 1;
+        assert!(wal.sync_pending().is_err());
+        assert_eq!(wal.durable_watermark(), Watermark::default());
+        assert!(wal.append(&json!({"id":2})).is_err());
+    }
+    #[test]
+    fn compact_upgrade_preserves_v1_frames_and_mixed_replay() {
+        let tmp = Temp::new();
+        let dir = tmp.0.join("segments");
+        fs::create_dir(&dir).unwrap();
+        fs::write(tmp.0.join("events.wal"), GUARD_V1).unwrap();
+        let mut file = create_segment(&dir, 0, 0).unwrap();
+        // V1 object {"id":42}: fixed-width lengths and integer.
+        let old_frame = [
+            8, 1, 0, 0, 0, 2, 0, 0, 0, b'i', b'd', 3, 42, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        write_frame(&mut file, &old_frame).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        let path = segment_path(&dir, 0);
+        let before = fs::read(&path).unwrap();
+        {
+            let (mut wal, events) = Wal::open_with_target::<Value>(&tmp.0, MIN_SEGMENT).unwrap();
+            assert_eq!(events, vec![json!({"id":42})]);
+            assert_eq!(
+                fs::read(tmp.0.join("events.wal")).unwrap().as_slice(),
+                GUARD.as_slice()
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+            wal.append(&json!({"id":43,"payload":"new"})).unwrap();
+            wal.sync_pending().unwrap();
+            wal.append(&large(0)).unwrap();
+            wal.append(&large(1)).unwrap();
+            wal.sync_pending().unwrap();
+            assert_eq!(wal.segment_id, 1);
+        }
+        let after = fs::read(&path).unwrap();
+        assert!(after.starts_with(&before));
+        assert_eq!(after[before.len() + FRAME_HEADER as usize], 0xf2);
+        let (_, events) = Wal::open_with_target::<Value>(&tmp.0, MIN_SEGMENT).unwrap();
+        assert_eq!(
+            events,
+            vec![
+                json!({"id":42}),
+                json!({"id":43,"payload":"new"}),
+                large(0),
+                large(1)
+            ]
+        );
+    }
+    #[test]
+    fn compact_upgrade_rejects_corrupt_v1_before_guard_change() {
+        let tmp = Temp::new();
+        let dir = tmp.0.join("segments");
+        fs::create_dir(&dir).unwrap();
+        fs::write(tmp.0.join("events.wal"), GUARD_V1).unwrap();
+        let mut file = create_segment(&dir, 0, 0).unwrap();
+        write_frame(&mut file, &[0]).unwrap();
+        file.seek(SeekFrom::End(-1)).unwrap();
+        file.write_all(&[1]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        assert!(Wal::open_with_target::<Value>(&tmp.0, MIN_SEGMENT).is_err());
+        assert_eq!(
+            fs::read(tmp.0.join("events.wal")).unwrap().as_slice(),
+            GUARD_V1.as_slice()
+        );
+    }
+    #[test]
+    fn exact_batch_bytes_across_rotation_and_failure() {
+        let tmp = Temp::new();
+        let (mut wal, _) = Wal::open_with_target::<Value>(&tmp.0, MIN_SEGMENT).unwrap();
+        let a = large(1);
+        let b = large(2);
+        let bytes = |v: &Value| FRAME_HEADER + binary::encode(v).unwrap().len() as u64;
+        wal.append(&a).unwrap();
+        assert_eq!(wal.pending_bytes(), bytes(&a));
+        wal.append(&b).unwrap();
+        assert_eq!(wal.segment_id, 1);
+        let expected = bytes(&a) + bytes(&b);
+        assert_eq!(wal.pending_bytes(), expected);
+        assert_eq!(wal.synced_bytes, 0);
+        wal.sync_pending().unwrap();
+        assert_eq!(wal.pending_bytes(), 0);
+        assert_eq!(wal.synced_bytes, expected);
+        assert_eq!(wal.max_batch_bytes, expected);
+        assert_eq!(wal.last_batch_bytes, expected);
+        wal.sync_pending().unwrap();
+        assert_eq!(wal.synced_bytes, expected);
+        let c = json!({"id": 3});
+        wal.append(&c).unwrap();
+        wal.inject_sync_failure();
+        assert!(wal.sync_pending().is_err());
+        assert_eq!(wal.pending_bytes(), bytes(&c));
+        assert_eq!(wal.synced_bytes, expected);
+        assert_eq!(wal.max_batch_bytes, expected);
     }
     #[test]
     fn rotation_within_commit_and_replay() {

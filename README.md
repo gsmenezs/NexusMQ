@@ -125,3 +125,38 @@ not production performance guarantees.
 - [Release notes](docs/releases/alpha.2.3.md)
 - [Storage RFC](docs/RFC-0003-binary-segmented-log.md)
 - [Benchmark reports](benchmarks/alpha.2.3/)
+
+## Alpha.2.4 - Compact WAL, Byte-Aware Batching & Commit Watermarks
+
+The Nexus Adaptive Log Engine (NALE) introduces:
+
+- Compact Binary V2 event encoding with variable-length integers and field dictionaries.
+- Byte-aware group commit with an experimental default target of 2 MiB.
+- Explicit append and durable commit watermarks.
+- Fail-closed behavior on persistence and accounting failures.
+- Backward-compatible WAL recovery and supported storage upgrades.
+- Extended Prometheus metrics and recovery validation.
+- Publish-only ABBA benchmarking.
+
+### Validation highlights
+
+- 40.28% WAL footprint reduction with 100,000 messages compared with Alpha.2.3.
+- Four cross-version recovery paths validated.
+- Five dedicated watermark crash recovery tests passed.
+- Exact frame-byte accounting across segment rotations.
+- Integrated 100,000-message workload passed.
+- No new Rust dependencies.
+
+Performance remains sensitive to storage synchronization latency.
+No causal throughput improvement or production latency SLO is claimed.
+
+This development preview remains a single-node broker.
+Production HA and distributed consensus are not yet implemented.
+
+### References
+
+- [Release notes](docs/releases/alpha.2.4.md)
+- [Compact Event Codec](docs/RFC-0003-compact-event-codec.md)
+- [Byte-Aware Batching](docs/RFC-0003-byte-aware-batching.md)
+- [Commit Watermarks](docs/RFC-0003-commit-watermarks.md)
+- [Benchmark reports](benchmarks/alpha.2.4/)

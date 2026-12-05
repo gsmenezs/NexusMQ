@@ -1,0 +1,325 @@
+{
+  "benchmark": "NexusMQ paired publish-only diagnostic ABBA",
+  "timestamp_utc": "2026-12-05T23:17:28.263951+00:00",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "logical_cpus": 22,
+  "messages": 100000,
+  "workers": 16,
+  "payload_json_bytes": 1024,
+  "audit_enabled": true,
+  "data_root": "/tmp",
+  "requested_env": {
+    "NEXUS_GROUP_MAX_BATCH": "32",
+    "NEXUS_GROUP_WAIT_US": "0",
+    "NEXUS_GROUP_MAX_BYTES": "2097152",
+    "NEXUS_SEGMENT_BYTES": "67108864"
+  },
+  "protocol": "HTTP/1.1 loopback keep-alive",
+  "scope": "publish request/response and offset coverage only; no consumption or crash test",
+  "complete": true,
+  "cases": [
+    {
+      "run": 1,
+      "version": "old",
+      "broker_sha256": "421d16eebd6f21bcd678b43c1e93d44b20eacda8bd4e066d39b7698f7036f1e1",
+      "publish": {
+        "operations": 100000,
+        "seconds": 37.427177,
+        "operations_per_second": 2671.86,
+        "messages": 100000,
+        "messages_per_second": 2671.86,
+        "p50_ms": 4.758272,
+        "p95_ms": 10.150499,
+        "p99_ms": 11.326505,
+        "p999_ms": 14.919924,
+        "p9999_ms": 20.276175,
+        "max_ms": 21.618931,
+        "mean_ms": 5.958701,
+        "over_8ms": 33424
+      },
+      "publish_offset_integrity": "PASS",
+      "watermark_integrity": "not_available",
+      "publish_wal_delta": {
+        "nexus_wal_syncs_total": 15932,
+        "nexus_wal_synced_events_total": 100000,
+        "nexus_wal_sync_duration_seconds_total": 35.14357054199994,
+        "mean_sync_ms": 2.2058480129299487,
+        "events_per_sync": 6.276675872457946
+      },
+      "wal_before": {
+        "nexus_wal_syncs_total": 3,
+        "nexus_wal_synced_events_total": 3,
+        "nexus_wal_sync_duration_seconds_total": 0.015061202,
+        "nexus_wal_max_batch_events": 1,
+        "events_per_sync": 1.0
+      },
+      "wal_after": {
+        "nexus_wal_syncs_total": 15935,
+        "nexus_wal_synced_events_total": 100003,
+        "nexus_wal_sync_duration_seconds_total": 35.15863174399994,
+        "nexus_wal_max_batch_events": 15,
+        "events_per_sync": 6.2757
+      },
+      "broker_cpu_seconds_delta": 12.75,
+      "broker_process_after": {
+        "VmHWM_KiB": 247540,
+        "VmRSS_KiB": 247540,
+        "cpu_seconds": 12.75
+      },
+      "wal_segments": 3,
+      "wal_segment_bytes_after_publish": 177868249,
+      "wal_format": "NXWAL002"
+    },
+    {
+      "run": 2,
+      "version": "new",
+      "broker_sha256": "1774aa1c0151083a8721efcf395a8ff72ce9407ea91ca76d4c627a6a47475d5e",
+      "publish": {
+        "operations": 100000,
+        "seconds": 25.680735,
+        "operations_per_second": 3893.97,
+        "messages": 100000,
+        "messages_per_second": 3893.97,
+        "p50_ms": 3.92374,
+        "p95_ms": 5.906527,
+        "p99_ms": 7.141965,
+        "p999_ms": 10.170067,
+        "p9999_ms": 28.952086,
+        "max_ms": 32.953609,
+        "mean_ms": 4.067555,
+        "over_8ms": 364
+      },
+      "publish_offset_integrity": "PASS",
+      "watermark_integrity": "PASS",
+      "publish_wal_delta": {
+        "nexus_wal_syncs_total": 17800,
+        "nexus_wal_synced_events_total": 100000,
+        "nexus_wal_sync_duration_seconds_total": 23.342602083000013,
+        "nexus_wal_synced_bytes_total": 134700638,
+        "nexus_group_closed_by_bytes_total": 0,
+        "mean_sync_ms": 1.3113821394943828,
+        "events_per_sync": 5.617977528089888
+      },
+      "wal_before": {
+        "nexus_wal_syncs_total": 3,
+        "nexus_wal_synced_events_total": 3,
+        "nexus_wal_sync_duration_seconds_total": 0.0045051729999999995,
+        "nexus_wal_max_batch_events": 1,
+        "nexus_wal_synced_bytes_total": 600,
+        "nexus_wal_max_batch_bytes": 223,
+        "nexus_wal_last_batch_bytes": 223,
+        "nexus_wal_append_watermark_records": 3,
+        "nexus_wal_durable_watermark_records": 3,
+        "nexus_wal_append_watermark_bytes": 600,
+        "nexus_wal_durable_watermark_bytes": 600,
+        "nexus_wal_pending_records": 0,
+        "nexus_wal_pending_bytes": 0,
+        "nexus_group_target_bytes": 2097152,
+        "nexus_group_closed_by_bytes_total": 0,
+        "nexus_group_closed_by_commands_total": 0,
+        "nexus_group_closed_by_drained_total": 3,
+        "nexus_group_closed_by_deadline_total": 0,
+        "nexus_group_closed_by_metrics_total": 0,
+        "events_per_sync": 1.0
+      },
+      "wal_after": {
+        "nexus_wal_syncs_total": 17803,
+        "nexus_wal_synced_events_total": 100003,
+        "nexus_wal_sync_duration_seconds_total": 23.34710725600001,
+        "nexus_wal_max_batch_events": 15,
+        "nexus_wal_synced_bytes_total": 134701238,
+        "nexus_wal_max_batch_bytes": 20220,
+        "nexus_wal_last_batch_bytes": 1348,
+        "nexus_wal_append_watermark_records": 100003,
+        "nexus_wal_durable_watermark_records": 100003,
+        "nexus_wal_append_watermark_bytes": 134701238,
+        "nexus_wal_durable_watermark_bytes": 134701238,
+        "nexus_wal_pending_records": 0,
+        "nexus_wal_pending_bytes": 0,
+        "nexus_group_target_bytes": 2097152,
+        "nexus_group_closed_by_bytes_total": 0,
+        "nexus_group_closed_by_commands_total": 0,
+        "nexus_group_closed_by_drained_total": 17801,
+        "nexus_group_closed_by_deadline_total": 0,
+        "nexus_group_closed_by_metrics_total": 0,
+        "events_per_sync": 5.6172
+      },
+      "broker_cpu_seconds_delta": 13.69,
+      "broker_process_after": {
+        "VmHWM_KiB": 246696,
+        "VmRSS_KiB": 246696,
+        "cpu_seconds": 13.69
+      },
+      "wal_segments": 3,
+      "wal_segment_bytes_after_publish": 134701334,
+      "wal_format": "NXWAL003"
+    },
+    {
+      "run": 3,
+      "version": "new",
+      "broker_sha256": "1774aa1c0151083a8721efcf395a8ff72ce9407ea91ca76d4c627a6a47475d5e",
+      "publish": {
+        "operations": 100000,
+        "seconds": 25.436558,
+        "operations_per_second": 3931.35,
+        "messages": 100000,
+        "messages_per_second": 3931.35,
+        "p50_ms": 3.878776,
+        "p95_ms": 5.791287,
+        "p99_ms": 7.004736,
+        "p999_ms": 9.109886,
+        "p9999_ms": 21.84107,
+        "max_ms": 25.035736,
+        "mean_ms": 4.015248,
+        "over_8ms": 292
+      },
+      "publish_offset_integrity": "PASS",
+      "watermark_integrity": "PASS",
+      "publish_wal_delta": {
+        "nexus_wal_syncs_total": 17711,
+        "nexus_wal_synced_events_total": 100000,
+        "nexus_wal_sync_duration_seconds_total": 23.199861184999907,
+        "nexus_wal_synced_bytes_total": 134700638,
+        "nexus_group_closed_by_bytes_total": 0,
+        "mean_sync_ms": 1.3099125506747167,
+        "events_per_sync": 5.64620857094461
+      },
+      "wal_before": {
+        "nexus_wal_syncs_total": 3,
+        "nexus_wal_synced_events_total": 3,
+        "nexus_wal_sync_duration_seconds_total": 0.003468314,
+        "nexus_wal_max_batch_events": 1,
+        "nexus_wal_synced_bytes_total": 600,
+        "nexus_wal_max_batch_bytes": 223,
+        "nexus_wal_last_batch_bytes": 223,
+        "nexus_wal_append_watermark_records": 3,
+        "nexus_wal_durable_watermark_records": 3,
+        "nexus_wal_append_watermark_bytes": 600,
+        "nexus_wal_durable_watermark_bytes": 600,
+        "nexus_wal_pending_records": 0,
+        "nexus_wal_pending_bytes": 0,
+        "nexus_group_target_bytes": 2097152,
+        "nexus_group_closed_by_bytes_total": 0,
+        "nexus_group_closed_by_commands_total": 0,
+        "nexus_group_closed_by_drained_total": 3,
+        "nexus_group_closed_by_deadline_total": 0,
+        "nexus_group_closed_by_metrics_total": 0,
+        "events_per_sync": 1.0
+      },
+      "wal_after": {
+        "nexus_wal_syncs_total": 17714,
+        "nexus_wal_synced_events_total": 100003,
+        "nexus_wal_sync_duration_seconds_total": 23.203329498999906,
+        "nexus_wal_max_batch_events": 15,
+        "nexus_wal_synced_bytes_total": 134701238,
+        "nexus_wal_max_batch_bytes": 20220,
+        "nexus_wal_last_batch_bytes": 1348,
+        "nexus_wal_append_watermark_records": 100003,
+        "nexus_wal_durable_watermark_records": 100003,
+        "nexus_wal_append_watermark_bytes": 134701238,
+        "nexus_wal_durable_watermark_bytes": 134701238,
+        "nexus_wal_pending_records": 0,
+        "nexus_wal_pending_bytes": 0,
+        "nexus_group_target_bytes": 2097152,
+        "nexus_group_closed_by_bytes_total": 0,
+        "nexus_group_closed_by_commands_total": 0,
+        "nexus_group_closed_by_drained_total": 17713,
+        "nexus_group_closed_by_deadline_total": 0,
+        "nexus_group_closed_by_metrics_total": 0,
+        "events_per_sync": 5.6454
+      },
+      "broker_cpu_seconds_delta": 13.41,
+      "broker_process_after": {
+        "VmHWM_KiB": 247776,
+        "VmRSS_KiB": 247776,
+        "cpu_seconds": 13.41
+      },
+      "wal_segments": 3,
+      "wal_segment_bytes_after_publish": 134701334,
+      "wal_format": "NXWAL003"
+    },
+    {
+      "run": 4,
+      "version": "old",
+      "broker_sha256": "421d16eebd6f21bcd678b43c1e93d44b20eacda8bd4e066d39b7698f7036f1e1",
+      "publish": {
+        "operations": 100000,
+        "seconds": 59.756409,
+        "operations_per_second": 1673.46,
+        "messages": 100000,
+        "messages_per_second": 1673.46,
+        "p50_ms": 9.361629,
+        "p95_ms": 11.635639,
+        "p99_ms": 13.310107,
+        "p999_ms": 18.239703,
+        "p9999_ms": 26.715495,
+        "max_ms": 28.414401,
+        "mean_ms": 9.534141,
+        "over_8ms": 95048
+      },
+      "publish_offset_integrity": "PASS",
+      "watermark_integrity": "not_available",
+      "publish_wal_delta": {
+        "nexus_wal_syncs_total": 12504,
+        "nexus_wal_synced_events_total": 100000,
+        "nexus_wal_sync_duration_seconds_total": 56.90935822799981,
+        "mean_sync_ms": 4.551292244721674,
+        "events_per_sync": 7.99744081893794
+      },
+      "wal_before": {
+        "nexus_wal_syncs_total": 3,
+        "nexus_wal_synced_events_total": 3,
+        "nexus_wal_sync_duration_seconds_total": 0.009119235,
+        "nexus_wal_max_batch_events": 1,
+        "events_per_sync": 1.0
+      },
+      "wal_after": {
+        "nexus_wal_syncs_total": 12507,
+        "nexus_wal_synced_events_total": 100003,
+        "nexus_wal_sync_duration_seconds_total": 56.91847746299981,
+        "nexus_wal_max_batch_events": 15,
+        "events_per_sync": 7.9958
+      },
+      "broker_cpu_seconds_delta": 16.95,
+      "broker_process_after": {
+        "VmHWM_KiB": 247924,
+        "VmRSS_KiB": 247924,
+        "cpu_seconds": 16.95
+      },
+      "wal_segments": 3,
+      "wal_segment_bytes_after_publish": 177868249,
+      "wal_format": "NXWAL002"
+    }
+  ],
+  "summary": {
+    "medians": {
+      "old": {
+        "publish_msg_s": 2172.66,
+        "publish_p99_ms": 12.318306,
+        "publish_p9999_ms": 23.495835,
+        "syncs": 14218.0,
+        "mean_sync_ms": 3.378570128825811,
+        "events_per_sync": 7.137058345697943,
+        "cpu_seconds": 14.85
+      },
+      "new": {
+        "publish_msg_s": 3912.66,
+        "publish_p99_ms": 7.0733505,
+        "publish_p9999_ms": 25.396577999999998,
+        "syncs": 17755.5,
+        "mean_sync_ms": 1.3106473450845497,
+        "events_per_sync": 5.632093049517249,
+        "cpu_seconds": 13.55
+      }
+    },
+    "new_vs_old_pct": {
+      "publish_msg_s": 80.08616166358289,
+      "publish_p99_ms": -42.57854529673154,
+      "publish_p9999_ms": 8.089701855669308,
+      "syncs": 24.88043325362217,
+      "mean_sync_ms": -61.20704040143596,
+      "events_per_sync": -21.0866329415375,
+      "cpu_seconds": -8.754208754208747
+    }
+  }
+}

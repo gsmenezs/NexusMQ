@@ -191,9 +191,10 @@ def main():
             if args.require_segments:
                 data = root / 'data'
                 with (data / 'events.wal').open('rb') as guard:
-                    require(guard.read(8) == b'NXWAL002', 'Missing segmented storage guard')
+                    require(guard.read(8) == b'NXWAL003', 'Missing segmented storage guard')
                 require(any((data / 'segments').glob('*.seg')), 'No migrated segments')
                 require(not (data / '.segments-staging').exists(), 'Migration staging not finalized')
+                rejection_start = log.stat().st_size
                 with log.open('ab') as output:
                     old = subprocess.Popen([str(writer)], cwd=ROOT, env=env,
                                            stdout=output, stderr=subprocess.STDOUT)
@@ -207,7 +208,8 @@ def main():
                         if old.poll() is None:
                             old.kill()
                             old.wait(timeout=10)
-                require('invalid WAL version' in log.read_text(errors='replace')[-4000:],
+                rejection = log.read_bytes()[rejection_start:].decode(errors='replace')
+                require(any(message in rejection for message in ('invalid WAL version', 'unknown WAL guard')),
                         'Legacy rejection did not report incompatible WAL version')
                 with broker(binary):
                     overview = cmd('VIEW', 'overview')

@@ -26,7 +26,7 @@ def payload_for(i):
 
 def check_segments(data, label):
     with (data / 'events.wal').open('rb') as guard:
-        require(guard.read(8) == b'NXWAL002', 'Wrong WAL format')
+        require(guard.read(8) == b'NXWAL003', 'Wrong WAL format')
     segments = sorted((data / 'segments').glob('*.seg'))
     require(len(segments) > 1, 'Test did not exercise segment rotation')
     require([p.name for p in segments] == [f'{i:020}.seg' for i in range(len(segments))],

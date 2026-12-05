@@ -53,13 +53,23 @@ class Client:
         require(response.status == 200, f'metrics HTTP {response.status}')
         names = {'nexus_wal_syncs_total', 'nexus_wal_synced_events_total',
                  'nexus_wal_sync_duration_seconds_total', 'nexus_wal_max_batch_events'}
+        optional = {'nexus_wal_synced_bytes_total', 'nexus_wal_max_batch_bytes',
+                    'nexus_wal_last_batch_bytes', 'nexus_group_target_bytes',
+                    'nexus_group_closed_by_bytes_total', 'nexus_group_closed_by_commands_total',
+                    'nexus_group_closed_by_drained_total', 'nexus_group_closed_by_deadline_total',
+                    'nexus_group_closed_by_metrics_total'}
+        watermarks = {'nexus_wal_append_watermark_records', 'nexus_wal_pending_records', 'nexus_wal_durable_watermark_bytes', 'nexus_wal_append_watermark_bytes', 'nexus_wal_pending_bytes', 'nexus_wal_durable_watermark_records'}
         result = {}
         for line in data.splitlines():
             fields = line.split()
-            if len(fields) == 2 and fields[0] in names:
+            if len(fields) == 2 and fields[0] in names | optional | watermarks:
                 result[fields[0]] = float(fields[1]) if fields[0].endswith('seconds_total') else int(fields[1])
         if result:
-            require(set(result) == names, 'incomplete WAL metrics')
+            require(names <= set(result), 'incomplete WAL metrics')
+            if optional & set(result):
+                require(optional <= set(result), 'incomplete byte-aware metrics')
+            if watermarks & set(result):
+                require(watermarks <= set(result), 'incomplete watermark metrics')
             syncs = result['nexus_wal_syncs_total']
             require(syncs > 0, 'no successful WAL sync')
             result['events_per_sync'] = round(result['nexus_wal_synced_events_total'] / syncs, 4)
@@ -113,7 +123,7 @@ def broker(args):
         env.update({'NEXUS_' + role + '_TOKEN': secrets.token_hex(32) for role in ROLES})
         log = directory / 'broker.log'
         with log.open('wb') as output:
-            process = subprocess.Popen([str(args.project / 'target/release/nexusmq')],
+            process = subprocess.Popen([str(args.binary)],
                                        cwd=args.project, env=env, stdout=output, stderr=subprocess.STDOUT)
             try:
                 deadline = time.monotonic() + 20
@@ -242,11 +252,11 @@ def run_case(args, workers):
             with guard.open('rb') as stream:
                 magic = stream.read(8)
             segment_dir = directory / 'segments'
-            if magic == b'NXWAL002':
+            if magic in (b'NXWAL002', b'NXWAL003'):
                 segments = sorted(segment_dir.glob('*.seg'))
                 require(bool(segments), 'segmented storage has no segments')
                 segment_bytes = sum(path.stat().st_size for path in segments)
-                result['wal_format'] = 'segmented-binary-v1'
+                result['wal_format'] = 'segmented-binary-v2' if magic == b'NXWAL003' else 'segmented-binary-v1'
                 result['wal_segments'] = len(segments)
                 result['wal_segment_bytes'] = segment_bytes
                 result['wal_guard_bytes'] = guard.stat().st_size
@@ -257,12 +267,21 @@ def run_case(args, workers):
                 result['wal_bytes'] = guard.stat().st_size
             result['broker_process'] = proc_stats(process.pid)
             result['group_commit'] = admin.group_commit_metrics()
+            g = result['group_commit']
+            if 'nexus_wal_append_watermark_records' in g:
+                for unit in ('records', 'bytes'):
+                    require(g[f'nexus_wal_append_watermark_{unit}'] == g[f'nexus_wal_durable_watermark_{unit}'], 'watermark barrier mismatch')
+                    require(g[f'nexus_wal_pending_{unit}'] == 0, 'pending WAL at metrics barrier')
+                require(g['nexus_wal_durable_watermark_records'] == g['nexus_wal_synced_events_total'], 'fresh WAL record watermark mismatch')
+                require(g['nexus_wal_durable_watermark_bytes'] == g['nexus_wal_synced_bytes_total'] == result['wal_segment_bytes'] - 32 * result['wal_segments'], 'fresh WAL byte watermark mismatch')
+                result['watermark_integrity'] = 'PASS'
             return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=Path.cwd())
+    parser.add_argument('--binary', type=Path, help='Broker executable; defaults to project target/release/nexusmq')
     parser.add_argument('--messages', type=int, default=2000)
     parser.add_argument('--workers', type=int, nargs='+', default=[1, 4, 16])
     parser.add_argument('--payload-bytes', type=int, default=1024)
@@ -276,7 +295,10 @@ def main():
             1 <= args.batch <= 50 and args.duplicates >= 1 and
             all(1 <= w <= min(32, args.messages) for w in args.workers)):
         parser.error('messages 1..100000, payload 2..65536, batch 1..50, workers 1..min(32,messages), duplicates >=1')
-    for path in ['target/release/nexusmq', 'config/principals.json']:
+    args.binary = (args.binary or args.project / 'target/release/nexusmq').resolve()
+    if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
+        parser.error(f'not an executable broker: {args.binary}')
+    for path in ['config/principals.json']:
         if not (args.project / path).is_file():
             parser.error(f'missing {path} in project')
     if args.data_root is not None:
@@ -286,9 +308,10 @@ def main():
               'payload_json_bytes': args.payload_bytes, 'stream_batch_limit': args.batch, 'audit_enabled': True,
               'data_root': str(args.data_root or tempfile.gettempdir()), 'protocol': 'HTTP/1.1 loopback, keep-alive',
               'latency_scope': 'client request/response, not live publish-to-delivery; nearest-rank percentiles',
-              'group_commit_env': {'max_batch': os.environ.get('NEXUS_GROUP_MAX_BATCH'),
-                                   'wait_us': os.environ.get('NEXUS_GROUP_WAIT_US')}, 'cases': []}
-    report['broker_sha256'] = hashlib.sha256((args.project / 'target/release/nexusmq').read_bytes()).hexdigest()
+              'group_commit_env': {'max_batch': os.environ.get('NEXUS_GROUP_MAX_BATCH', '32'),
+                                   'wait_us': os.environ.get('NEXUS_GROUP_WAIT_US', '0')}, 'cases': []}
+    report['broker_sha256'] = hashlib.sha256(args.binary.read_bytes()).hexdigest()
+    report['requested_group_max_bytes'] = os.environ.get('NEXUS_GROUP_MAX_BYTES')
     report['requested_segment_bytes'] = os.environ.get('NEXUS_SEGMENT_BYTES', '268435456')
     for workers in args.workers:
         print(f'Case: {workers} producers / {args.messages} messages / {args.payload_bytes} bytes', flush=True)

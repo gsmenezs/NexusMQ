@@ -1,0 +1,153 @@
+{
+  "benchmark": "NexusBench baseline-compatible (WAL metrics after timed stages)",
+  "timestamp_utc": "2026-12-05T21:28:07.541039+00:00",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "architecture": "x86_64",
+  "logical_cpus": 22,
+  "payload_json_bytes": 1024,
+  "stream_batch_limit": 50,
+  "audit_enabled": true,
+  "data_root": "/tmp",
+  "protocol": "HTTP/1.1 loopback, keep-alive",
+  "latency_scope": "client request/response, not live publish-to-delivery; nearest-rank percentiles",
+  "group_commit_env": {
+    "max_batch": "32",
+    "wait_us": "0"
+  },
+  "cases": [
+    {
+      "workers": 16,
+      "messages": 10000,
+      "publish": {
+        "operations": 10000,
+        "seconds": 5.043247,
+        "operations_per_second": 1982.85,
+        "messages": 10000,
+        "messages_per_second": 1982.85,
+        "p50_ms": 8.447149,
+        "p95_ms": 10.159162,
+        "p99_ms": 11.423056,
+        "p999_ms": 14.253754,
+        "p9999_ms": 15.234111,
+        "max_ms": 15.637657,
+        "mean_ms": 8.004912,
+        "over_8ms": 6179
+      },
+      "duplicate_publish": {
+        "operations": 200,
+        "seconds": 0.938274,
+        "operations_per_second": 213.16,
+        "p50_ms": 4.568393,
+        "p95_ms": 5.307994,
+        "p99_ms": 6.674365,
+        "p999_ms": 8.611403,
+        "p9999_ms": 8.611403,
+        "max_ms": 8.611403,
+        "mean_ms": 4.662143,
+        "over_8ms": 1
+      },
+      "queue_poll_ack": {
+        "operations": 10000,
+        "seconds": 96.340405,
+        "operations_per_second": 103.8,
+        "messages": 10000,
+        "messages_per_second": 103.8,
+        "p50_ms": 9.438284,
+        "p95_ms": 10.592168,
+        "p99_ms": 12.296143,
+        "p999_ms": 21.842503,
+        "p9999_ms": 26.632837,
+        "max_ms": 28.993686,
+        "mean_ms": 9.577382,
+        "over_8ms": 10000
+      },
+      "queue_poll": {
+        "operations": 10000,
+        "seconds": 96.340405,
+        "operations_per_second": 103.8,
+        "p50_ms": 4.701858,
+        "p95_ms": 5.365914,
+        "p99_ms": 6.356203,
+        "p999_ms": 11.898317,
+        "p9999_ms": 21.791132,
+        "max_ms": 23.915206,
+        "mean_ms": 4.795793,
+        "over_8ms": 33
+      },
+      "queue_ack": {
+        "operations": 10000,
+        "seconds": 96.340405,
+        "operations_per_second": 103.8,
+        "p50_ms": 4.689737,
+        "p95_ms": 5.371167,
+        "p99_ms": 6.379528,
+        "p999_ms": 11.051307,
+        "p9999_ms": 20.166436,
+        "max_ms": 20.382649,
+        "mean_ms": 4.781589,
+        "over_8ms": 31
+      },
+      "stream_fetch_commit": {
+        "operations": 200,
+        "seconds": 1.928837,
+        "operations_per_second": 103.69,
+        "messages": 10000,
+        "messages_per_second": 5184.47,
+        "p50_ms": 9.401865,
+        "p95_ms": 10.504703,
+        "p99_ms": 11.452172,
+        "p999_ms": 11.804039,
+        "p9999_ms": 11.804039,
+        "max_ms": 11.804039,
+        "mean_ms": 9.515315,
+        "over_8ms": 200
+      },
+      "stream_fetch": {
+        "operations": 200,
+        "seconds": 1.928837,
+        "operations_per_second": 103.69,
+        "p50_ms": 4.7393,
+        "p95_ms": 5.515836,
+        "p99_ms": 6.548111,
+        "p999_ms": 7.249398,
+        "p9999_ms": 7.249398,
+        "max_ms": 7.249398,
+        "mean_ms": 4.827574,
+        "over_8ms": 0
+      },
+      "stream_commit": {
+        "operations": 200,
+        "seconds": 1.928837,
+        "operations_per_second": 103.69,
+        "p50_ms": 4.636366,
+        "p95_ms": 5.116967,
+        "p99_ms": 5.486655,
+        "p999_ms": 6.251324,
+        "p9999_ms": 6.251324,
+        "max_ms": 6.251324,
+        "mean_ms": 4.687741,
+        "over_8ms": 0
+      },
+      "integrity": "PASS",
+      "wal_format": "segmented-binary-v1",
+      "wal_segments": 1,
+      "wal_segment_bytes": 33083218,
+      "wal_guard_bytes": 8,
+      "wal_bytes": 33083226,
+      "broker_process": {
+        "VmHWM_KiB": 55236,
+        "VmRSS_KiB": 55236,
+        "cpu_seconds": 6.74
+      },
+      "group_commit": {
+        "nexus_wal_syncs_total": 21896,
+        "nexus_wal_synced_events_total": 30604,
+        "nexus_wal_sync_duration_seconds_total": 95.57885070499972,
+        "nexus_wal_max_batch_events": 12,
+        "events_per_sync": 1.3977
+      }
+    }
+  ],
+  "broker_sha256": "421d16eebd6f21bcd678b43c1e93d44b20eacda8bd4e066d39b7698f7036f1e1",
+  "requested_segment_bytes": "268435456"
+}
