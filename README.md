@@ -96,3 +96,32 @@ performance guarantees.
 - [Release notes](docs/releases/alpha.2.2.md)
 - [Indexed Queue RFC](docs/RFC-0006-indexed-queue.md)
 - [Benchmark reports](benchmarks/alpha.2.2/)
+
+## Alpha.2.3 - Binary Segmented Log
+
+NexusMQ introduces versioned binary storage, configurable
+segments, automatic rotation, integrity verification,
+legacy WAL migration and multi-segment crash recovery.
+
+Experimental validation includes:
+
+- 100000 messages per topic.
+- 104 segments in a forced rotation benchmark.
+- 16 passing unit tests.
+- Five passing multi-segment recovery tests.
+- Cross-version WAL migration.
+- No additional Rust dependencies.
+
+In a comparative 10000-message benchmark:
+
+- Publish throughput increased by 6.62%.
+- Queue throughput increased by 6.99%.
+- Broker CPU time decreased by 11.11%.
+- WAL storage size increased by 10.39%.
+
+These are individual experimental measurements,
+not production performance guarantees.
+
+- [Release notes](docs/releases/alpha.2.3.md)
+- [Storage RFC](docs/RFC-0003-binary-segmented-log.md)
+- [Benchmark reports](benchmarks/alpha.2.3/)

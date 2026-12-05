@@ -1,3 +1,4 @@
+mod binary;
 mod engine;
 mod group_commit;
 mod wal;

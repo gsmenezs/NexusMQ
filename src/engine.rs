@@ -1346,7 +1346,7 @@ mod tests {
             setup(&mut e);
             publish(&mut e, 5);
         }
-        let path = dir.0.join("events.wal");
+        let path = dir.0.join("segments/00000000000000000000.seg");
         let length = fs::metadata(&path).unwrap().len();
         {
             let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
