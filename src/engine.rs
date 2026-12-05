@@ -2,7 +2,7 @@ use crate::wal::Wal;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -262,11 +262,151 @@ enum Delivery {
         attempt: u32,
     },
 }
+// The existing alpha limit bounds the sparse radix tree to 17 levels.
+const MAX_TOPIC_MESSAGES: usize = 100_000;
+const DEADLINE_ROOT_BIT: u64 = 1 << 16;
+
+/// Sparse offset-ordered tree. Each subtree stores its earliest deadline.
+/// Unlike a time-ordered heap, this selects the lowest *eligible offset*,
+/// even if deadlines differ or the wall clock moves backwards.
+struct DeadlineNode {
+    min_deadline: u64,
+    left: Option<Box<DeadlineNode>>,
+    right: Option<Box<DeadlineNode>>,
+}
+
+impl DeadlineNode {
+    fn update(root: &mut Option<Box<Self>>, bit: u64, offset: u64, deadline: Option<u64>) {
+        if bit == 0 {
+            *root = deadline.map(|min_deadline| {
+                Box::new(Self {
+                    min_deadline,
+                    left: None,
+                    right: None,
+                })
+            });
+            return;
+        }
+        if root.is_none() && deadline.is_none() {
+            return;
+        }
+        let node = root.get_or_insert_with(|| {
+            Box::new(Self {
+                min_deadline: u64::MAX,
+                left: None,
+                right: None,
+            })
+        });
+        let child = if offset & bit == 0 {
+            &mut node.left
+        } else {
+            &mut node.right
+        };
+        Self::update(child, bit >> 1, offset, deadline);
+        let minimum = match (node.left.as_deref(), node.right.as_deref()) {
+            (None, None) => None,
+            (Some(a), None) | (None, Some(a)) => Some(a.min_deadline),
+            (Some(a), Some(b)) => Some(a.min_deadline.min(b.min_deadline)),
+        };
+        if let Some(minimum) = minimum {
+            node.min_deadline = minimum;
+        } else {
+            *root = None;
+        }
+    }
+
+    fn first_due(&self, bit: u64, prefix: u64, ts: u64) -> Option<u64> {
+        if self.min_deadline > ts {
+            return None;
+        }
+        if bit == 0 {
+            return Some(prefix);
+        }
+        self.left
+            .as_ref()
+            .and_then(|left| left.first_due(bit >> 1, prefix, ts))
+            .or_else(|| {
+                self.right
+                    .as_ref()
+                    .and_then(|right| right.first_due(bit >> 1, prefix | bit, ts))
+            })
+    }
+}
+
+#[derive(Default)]
+struct QueueIndex {
+    frontier: u64,
+    deadlines: Option<Box<DeadlineNode>>,
+    leases: BTreeSet<(u64, u64)>,
+    retries: u64,
+    dlq: BTreeSet<u64>,
+}
+
+impl QueueIndex {
+    fn first_due(&self, ts: u64) -> Option<u64> {
+        self.deadlines
+            .as_ref()
+            .and_then(|root| root.first_due(DEADLINE_ROOT_BIT, 0, ts))
+    }
+
+    fn next_offset(&self, end: u64, ts: u64) -> Option<u64> {
+        // Every previously delivered offset is strictly below frontier.
+        self.first_due(ts)
+            .or((self.frontier < end).then_some(self.frontier))
+    }
+
+    fn replace(&mut self, offset: u64, old: Option<&Delivery>, new: &Delivery) -> Result<()> {
+        if offset >= MAX_TOPIC_MESSAGES as u64 {
+            return Err(conflict("delivery offset exceeds alpha limit"));
+        }
+        match old {
+            None => {
+                if offset != self.frontier || !matches!(new, Delivery::Leased { .. }) {
+                    return Err(conflict("invalid first delivery in WAL"));
+                }
+                self.frontier += 1;
+            }
+            Some(_) if offset >= self.frontier => {
+                return Err(conflict("invalid delivery frontier"))
+            }
+            Some(Delivery::Leased { until, .. }) => {
+                self.leases.remove(&(*until, offset));
+            }
+            Some(Delivery::Retry { .. }) => {
+                self.retries -= 1;
+            }
+            Some(Delivery::Dlq { .. }) => {
+                self.dlq.remove(&offset);
+            }
+            Some(Delivery::Done) => {}
+        }
+        let deadline = match new {
+            Delivery::Leased { until, .. } => {
+                self.leases.insert((*until, offset));
+                Some(*until)
+            }
+            Delivery::Retry { ready, .. } => {
+                self.retries += 1;
+                Some(*ready)
+            }
+            Delivery::Dlq { .. } => {
+                self.dlq.insert(offset);
+                None
+            }
+            Delivery::Done => None,
+        };
+        DeadlineNode::update(&mut self.deadlines, DEADLINE_ROOT_BIT, offset, deadline);
+        Ok(())
+    }
+}
+
 struct Subscription {
     policy: Policy,
     deliveries: BTreeMap<u64, Delivery>,
     cursor: u64,
+    queue: QueueIndex,
 }
+
 #[derive(Default)]
 struct Topic {
     messages: Vec<Message>,
@@ -396,6 +536,7 @@ impl Engine {
                             policy,
                             deliveries: BTreeMap::new(),
                             cursor: 0,
+                            queue: QueueIndex::default(),
                         },
                     )
                     .is_some()
@@ -421,11 +562,13 @@ impl Engine {
                 if offset >= t.messages.len() as u64 {
                     return Err(missing());
                 }
-                t.subs
-                    .get_mut(&subscription)
-                    .ok_or_else(missing)?
-                    .deliveries
-                    .insert(offset, delivery);
+                let s = t.subs.get_mut(&subscription).ok_or_else(missing)?;
+                if s.policy.mode != Mode::Queue {
+                    return Err(bad("delivery event for non-queue"));
+                }
+                s.queue
+                    .replace(offset, s.deliveries.get(&offset), &delivery)?;
+                s.deliveries.insert(offset, delivery);
             }
             Change::Cursor {
                 topic,
@@ -537,6 +680,10 @@ impl Engine {
             Some(p) if !cmd.allowed(p) => Err(Failure::new(403, "forbidden")),
             Some(p) => self.plan(p, &cmd),
         };
+        if matches!(&result, Err(Failure { status: 503, .. })) {
+            self.failed = true;
+            return Err(Failure::new(503, "engine unavailable; restart required"));
+        }
         match result {
             Ok((change, value, detail, count)) => {
                 if !matches!(&change, Change::Noop) || self.audit_enabled || count > 0 {
@@ -702,7 +849,7 @@ impl Engine {
                         0,
                     );
                 }
-                if t.messages.len() >= 100000 {
+                if t.messages.len() >= MAX_TOPIC_MESSAGES {
                     return Err(Failure::new(429, "alpha topic message limit"));
                 }
                 let offset = t.messages.len() as u64;
@@ -732,59 +879,61 @@ impl Engine {
                 if s.policy.mode != Mode::Queue {
                     return Err(bad("not a queue subscription"));
                 }
-                for m in &t.messages {
-                    let next = match s.deliveries.get(&m.offset) {
-                        None => Some(Delivery::Leased {
-                            attempt: 1,
-                            receipt: self.seq + 1,
-                            owner: p.id.clone(),
-                            until: ts + s.policy.lease_ms,
-                        }),
-                        Some(Delivery::Retry { attempt, ready }) if *ready <= ts => {
-                            Some(Delivery::Leased {
-                                attempt: *attempt + 1,
-                                receipt: self.seq + 1,
-                                owner: p.id.clone(),
-                                until: ts + s.policy.lease_ms,
-                            })
-                        }
-                        Some(Delivery::Leased { attempt, until, .. }) if *until <= ts => {
-                            Some(Self::retry(&s.policy, *attempt, ts))
-                        }
-                        _ => None,
-                    };
-                    if let Some(delivery) = next {
-                        let value = match &delivery {
-                            Delivery::Leased {
-                                attempt,
-                                receipt,
-                                until,
-                                ..
-                            } => {
-                                json!({"message":m,"attempt":attempt,"receipt":receipt,"lease_until_ms":until})
-                            }
-                            _ => json!({"message":null,"maintenance":true}),
-                        };
-                        let count = if matches!(&delivery, Delivery::Leased { .. }) {
-                            1
-                        } else {
-                            0
-                        };
-                        let detail = json!({"offset":m.offset,"transition":match &delivery{Delivery::Leased{..}=>"leased",Delivery::Retry{..}=>"retry",Delivery::Dlq{..}=>"dlq",_=>"done"}});
-                        return Ok((
-                            Change::Delivery {
-                                topic: topic.clone(),
-                                subscription: subscription.clone(),
-                                offset: m.offset,
-                                delivery,
-                            },
-                            value,
-                            detail,
-                            count,
-                        ));
+                let Some(offset) = s.queue.next_offset(t.messages.len() as u64, ts) else {
+                    return noop(json!({"message":null}), json!({}), 0);
+                };
+                let m = &t.messages[offset as usize];
+                let delivery = match s.deliveries.get(&offset) {
+                    None => Delivery::Leased {
+                        attempt: 1,
+                        receipt: self.seq + 1,
+                        owner: p.id.clone(),
+                        until: ts + s.policy.lease_ms,
+                    },
+                    Some(Delivery::Retry { attempt, ready }) if *ready <= ts => Delivery::Leased {
+                        attempt: *attempt + 1,
+                        receipt: self.seq + 1,
+                        owner: p.id.clone(),
+                        until: ts + s.policy.lease_ms,
+                    },
+                    Some(Delivery::Leased { attempt, until, .. }) if *until <= ts => {
+                        Self::retry(&s.policy, *attempt, ts)
                     }
-                }
-                noop(json!({"message":null}), json!({}), 0)
+                    _ => {
+                        return Err(Failure::new(
+                            503,
+                            "queue index inconsistent; restart required",
+                        ))
+                    }
+                };
+                let value = match &delivery {
+                    Delivery::Leased {
+                        attempt,
+                        receipt,
+                        until,
+                        ..
+                    } => {
+                        json!({"message":m,"attempt":attempt,"receipt":receipt,"lease_until_ms":until})
+                    }
+                    _ => json!({"message":null,"maintenance":true}),
+                };
+                let count = if matches!(&delivery, Delivery::Leased { .. }) {
+                    1
+                } else {
+                    0
+                };
+                let detail = json!({"offset":offset,"transition":match &delivery { Delivery::Leased { .. }=>"leased",Delivery::Retry { .. }=>"retry",Delivery::Dlq { .. }=>"dlq",_=>"done" }});
+                Ok((
+                    Change::Delivery {
+                        topic: topic.clone(),
+                        subscription: subscription.clone(),
+                        offset,
+                        delivery,
+                    },
+                    value,
+                    detail,
+                    count,
+                ))
             }
             Command::Ack {
                 topic,
@@ -935,57 +1084,47 @@ impl Engine {
         let mut subs = Vec::new();
         let mut topics = Vec::new();
         for (name, t) in &self.topics {
-            topics.push(
-                json!({"topic":name,"messages":t.messages.len(),"subscriptions":t.subs.len()}),
-            );
+            let end = t.messages.len() as u64;
+            topics.push(json!({"topic":name,"messages":end,"subscriptions":t.subs.len()}));
             for (sn, s) in &t.subs {
-                let (mut ready, mut inflight, mut retry, mut done, mut dlq, mut overdue) =
-                    (0, 0, 0, 0, 0, 0);
-                let mut dlq_offsets = Vec::new();
-                let mut oldest = None;
-                for m in &t.messages {
-                    let pending = if s.policy.mode == Mode::Stream {
-                        m.offset >= s.cursor
+                let (ready, inflight, retry, done, dlq, overdue, lag, oldest_offset, dlq_offsets) =
+                    if s.policy.mode == Mode::Stream {
+                        (
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            end - s.cursor,
+                            (s.cursor < end).then_some(s.cursor),
+                            Vec::new(),
+                        )
                     } else {
-                        match s.deliveries.get(&m.offset) {
-                            None => {
-                                ready += 1;
-                                true
-                            }
-                            Some(Delivery::Leased { until, .. }) => {
-                                inflight += 1;
-                                if *until <= ts {
-                                    overdue += 1;
-                                }
-                                true
-                            }
-                            Some(Delivery::Retry { .. }) => {
-                                retry += 1;
-                                true
-                            }
-                            Some(Delivery::Done) => {
-                                done += 1;
-                                false
-                            }
-                            Some(Delivery::Dlq { .. }) => {
-                                dlq += 1;
-                                if dlq_offsets.len() < 100 {
-                                    dlq_offsets.push(m.offset);
-                                }
-                                false
-                            }
-                        }
+                        let q = &s.queue;
+                        let ready = end - q.frontier;
+                        let inflight = q.leases.len() as u64;
+                        let retry = q.retries;
+                        let dlq = q.dlq.len() as u64;
+                        let done = q.frontier - inflight - retry - dlq;
+                        let overdue = q.leases.range(..=(ts, u64::MAX)).count() as u64;
+                        let oldest = q.next_offset(end, u64::MAX);
+                        (
+                            ready,
+                            inflight,
+                            retry,
+                            done,
+                            dlq,
+                            overdue,
+                            ready + inflight + retry,
+                            oldest,
+                            q.dlq.iter().take(100).copied().collect::<Vec<_>>(),
+                        )
                     };
-                    if pending && oldest.is_none() {
-                        oldest = Some(ts.saturating_sub(m.published_ms));
-                    }
-                }
-                let lag = if s.policy.mode == Mode::Stream {
-                    t.messages.len() as u64 - s.cursor
-                } else {
-                    ready + inflight + retry
-                };
-                subs.push(json!({"topic":name,"subscription":sn,"mode":s.policy.mode,"cursor":s.cursor,"lag":lag,"ready":ready,"inflight":inflight,"retry":retry,"acked":done,"dlq":dlq,"overdue":overdue,"oldest_pending_ms":oldest.unwrap_or(0),"dlq_offsets_sample":dlq_offsets}));
+                let oldest = oldest_offset.map_or(0, |offset| {
+                    ts.saturating_sub(t.messages[offset as usize].published_ms)
+                });
+                subs.push(json!({"topic":name,"subscription":sn,"mode":s.policy.mode,"cursor":s.cursor,"lag":lag,"ready":ready,"inflight":inflight,"retry":retry,"acked":done,"dlq":dlq,"overdue":overdue,"oldest_pending_ms":oldest,"dlq_offsets_sample":dlq_offsets}));
             }
         }
         json!({"node":"local","mode":"single_node_alpha","audit_enabled":self.audit_enabled,"topics":topics,"subscriptions":subs,"applications":self.activity.values().collect::<Vec<_>>()})
@@ -1286,5 +1425,186 @@ mod tests {
             engine.execute(actor(Role::Viewer, "viewer"), Command::Overview),
             Err(Failure { status: 503, .. })
         ));
+    }
+    #[test]
+    fn deadline_tree_matches_linear_selection() {
+        let mut q = QueueIndex::default();
+        let mut states = BTreeMap::new();
+        let lease = |until| Delivery::Leased {
+            attempt: 1,
+            receipt: 1,
+            owner: "worker".into(),
+            until,
+        };
+        // Non-monotonic deadlines, expiry boundaries, clock rollback, deletion,
+        // redrive and multiple simultaneously eligible offsets.
+        let changes = vec![
+            (0, lease(500)),
+            (1, lease(100)),
+            (2, lease(300)),
+            (3, lease(300)),
+            (
+                0,
+                Delivery::Retry {
+                    attempt: 1,
+                    ready: 200,
+                },
+            ),
+            (1, Delivery::Done),
+            (2, Delivery::Dlq { attempt: 2 }),
+            (
+                2,
+                Delivery::Retry {
+                    attempt: 0,
+                    ready: 50,
+                },
+            ),
+            (3, Delivery::Done),
+            (0, lease(900)),
+            (2, lease(1000)),
+            (0, Delivery::Done),
+            (2, Delivery::Done),
+        ];
+        for (offset, state) in changes {
+            q.replace(offset, states.get(&offset), &state)
+                .unwrap_or_else(|e| panic!("{}", e.message));
+            states.insert(offset, state);
+            for ts in [
+                0,
+                49,
+                50,
+                99,
+                100,
+                199,
+                200,
+                299,
+                300,
+                499,
+                500,
+                899,
+                900,
+                999,
+                1000,
+                u64::MAX,
+            ] {
+                let expected = (0..8).find(|i| match states.get(i) {
+                    None => true,
+                    Some(Delivery::Leased { until, .. }) => *until <= ts,
+                    Some(Delivery::Retry { ready, .. }) => *ready <= ts,
+                    _ => false,
+                });
+                assert_eq!(q.next_offset(8, ts), expected);
+                assert_eq!(
+                    q.leases.range(..=(ts, u64::MAX)).count(),
+                    states
+                        .values()
+                        .filter(|d| matches!(d, Delivery::Leased { until, .. } if *until<=ts))
+                        .count()
+                );
+            }
+            assert_eq!(
+                q.retries,
+                states
+                    .values()
+                    .filter(|d| matches!(d, Delivery::Retry { .. }))
+                    .count() as u64
+            );
+            assert_eq!(
+                q.dlq.len(),
+                states
+                    .values()
+                    .filter(|d| matches!(d, Delivery::Dlq { .. }))
+                    .count()
+            );
+        }
+        assert!(q.deadlines.is_none());
+        assert_eq!(q.next_offset(4, u64::MAX), None);
+    }
+
+    #[test]
+    fn sparse_index_large_offsets_and_pruning() {
+        let mut root = None;
+        for offset in [0, 1, 32768, 65536, 99999] {
+            DeadlineNode::update(
+                &mut root,
+                DEADLINE_ROOT_BIT,
+                offset,
+                Some(1000 - offset / 100),
+            );
+        }
+        assert_eq!(
+            root.as_ref()
+                .and_then(|n| n.first_due(DEADLINE_ROOT_BIT, 0, 1)),
+            Some(99999)
+        );
+        assert_eq!(
+            root.as_ref()
+                .and_then(|n| n.first_due(DEADLINE_ROOT_BIT, 0, 1000)),
+            Some(0)
+        );
+        for offset in [0, 99999, 1, 65536, 32768] {
+            DeadlineNode::update(&mut root, DEADLINE_ROOT_BIT, offset, None);
+        }
+        assert!(root.is_none());
+    }
+
+    #[test]
+    fn indexed_queue_replay_and_late_subscription() {
+        let dir = Temp::new();
+        {
+            let mut e = Engine::open(&dir.0, true).unwrap();
+            run(
+                &mut e,
+                Role::Admin,
+                "admin",
+                json!({"op":"create_topic","topic":"payments"}),
+            );
+            for i in 0..4 {
+                run(
+                    &mut e,
+                    Role::Publisher,
+                    "publisher",
+                    json!({"op":"publish","topic":"payments","idempotency_key":format!("key-{i}"),"payload":i}),
+                );
+            }
+            run(
+                &mut e,
+                Role::Admin,
+                "admin",
+                json!({"op":"create_subscription","topic":"payments","subscription":"queue","mode":"queue","lease_ms":3600000,"retry_ms":60000}),
+            );
+            let poll = json!({"op":"poll","topic":"payments","subscription":"queue"});
+            let a = run(&mut e, Role::Consumer, "worker", poll.clone());
+            let b = run(&mut e, Role::Consumer, "worker", poll.clone());
+            assert_eq!(a["message"]["offset"], 0);
+            assert_eq!(b["message"]["offset"], 1);
+            run(
+                &mut e,
+                Role::Consumer,
+                "worker",
+                json!({"op":"ack","topic":"payments","subscription":"queue","offset":0,"receipt":a["receipt"]}),
+            );
+            run(
+                &mut e,
+                Role::Consumer,
+                "worker",
+                json!({"op":"nack","topic":"payments","subscription":"queue","offset":1,"receipt":b["receipt"]}),
+            );
+        }
+        let mut e = Engine::open(&dir.0, true).unwrap();
+        let state = e.overview(now());
+        let q = &state["subscriptions"][0];
+        assert_eq!(q["ready"], 2);
+        assert_eq!(q["retry"], 1);
+        assert_eq!(q["acked"], 1);
+        assert_eq!(q["lag"], 3);
+        let a = run(
+            &mut e,
+            Role::Consumer,
+            "worker",
+            json!({"op":"poll","topic":"payments","subscription":"queue"}),
+        );
+        assert_eq!(a["message"]["offset"], 2);
+        assert_eq!(e.overview(now())["subscriptions"][0]["inflight"], 1);
     }
 }

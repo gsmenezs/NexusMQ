@@ -79,3 +79,20 @@ not production performance guarantees.
 - [Group Commit RFC](docs/RFC-0003-group-commit.md)
 - [Benchmark reports](benchmarks/alpha.2.1/)
 - [Development roadmap](docs/ROADMAP.md)
+
+## Alpha.2.2 - Indexed Queue Engine
+
+The indexed queue engine replaces repetitive linear
+message scans with an offset frontier and sparse
+deadline tree.
+
+In a comparative 10,000-message benchmark, broker
+CPU time decreased by 32.20%, while queue throughput
+increased by 9.41%.
+
+These are experimental measurements, not production
+performance guarantees.
+
+- [Release notes](docs/releases/alpha.2.2.md)
+- [Indexed Queue RFC](docs/RFC-0006-indexed-queue.md)
+- [Benchmark reports](benchmarks/alpha.2.2/)
