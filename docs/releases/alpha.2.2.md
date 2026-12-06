@@ -1,4 +1,6 @@
-# NexusMQ v0.1.0-alpha.2.2
+# SplavMQ v0.1.0-alpha.2.2
+
+> Historical release: terminology updated for the current documentation. Consult the original Git tag for the exact historical text and configuration.
 
 ## Indexed Queue Engine
 

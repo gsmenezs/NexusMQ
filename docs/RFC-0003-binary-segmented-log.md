@@ -37,7 +37,7 @@ These limits are local alpha safeguards, not a production memory budget.
 
 ## Rotation and commit
 
-`NEXUS_SEGMENT_BYTES` defaults to 268435456 (256 MiB) and accepts 65536..4294967296.
+`SPLAV_SEGMENT_BYTES` defaults to 268435456 (256 MiB) and accepts 65536..4294967296.
 The target is soft for a single record larger than the target. No preallocation.
 Before writing a record that would exceed the target, sync any dirty old segment,
 create `.next`, write and sync the header, rename to the next segment name and sync

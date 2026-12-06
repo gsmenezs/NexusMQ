@@ -22,10 +22,10 @@ const MAX_SEGMENT: u64 = 4 * 1024 * 1024 * 1024;
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
-fn ensure_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn ensure_dir(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
@@ -254,8 +254,59 @@ pub struct Wal {
     fail_next_sync: bool,
 }
 impl Wal {
+    /// Strict offline source reader: no truncation, upgrade, rename or repair.
+    /// The returned file keeps the source lock for the complete migration.
+    pub(crate) fn read_migration_source<T: DeserializeOwned>(
+        dir: &Path,
+    ) -> io::Result<(File, Vec<T>)> {
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            return Err(invalid("migration source must be a real directory"));
+        }
+        let guard_path = dir.join("events.wal");
+        if !fs::symlink_metadata(&guard_path)?.is_file() {
+            return Err(invalid("migration source guard must be a regular file"));
+        }
+        let mut guard = File::open(&guard_path)?;
+        FileExt::try_lock_exclusive(&guard)?;
+        let mut magic = [0; 8];
+        guard.read_exact(&mut magic)?;
+        if &magic != GUARD {
+            return Err(invalid(
+                "migration requires a recovered single-shard NXWAL003 source",
+            ));
+        }
+        for name in ["shards", "owner", ".segments-staging"] {
+            match fs::symlink_metadata(dir.join(name)) {
+                Ok(_) => return Err(invalid("source has conflicting or incomplete layout")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let segments = dir.join("segments");
+        if !fs::symlink_metadata(&segments)?.is_dir() {
+            return Err(invalid("migration requires a real segment directory"));
+        }
+        match fs::symlink_metadata(segments.join(".next")) {
+            Ok(_) => {
+                return Err(invalid(
+                    "recover source before migration: unfinished rotation",
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let mut events = Vec::new();
+        for id in list_segments(&segments)? {
+            let mut file = File::open(segment_path(&segments, id))?;
+            let first = events.len() as u64;
+            // Treat even the final segment as sealed. No tail repair is allowed.
+            read_segment(&mut file, id, first, false, true, &mut events)?;
+        }
+        Ok((guard, events))
+    }
+
     pub fn open<T: DeserializeOwned + Serialize>(dir: &Path) -> io::Result<(Self, Vec<T>)> {
-        let target = match std::env::var("NEXUS_SEGMENT_BYTES") {
+        let target = match std::env::var("SPLAV_SEGMENT_BYTES") {
             Ok(v) => v.parse().map_err(io::Error::other)?,
             Err(std::env::VarError::NotPresent) => DEFAULT_SEGMENT,
             Err(e) => return Err(io::Error::other(e)),
@@ -267,7 +318,7 @@ impl Wal {
         target: u64,
     ) -> io::Result<(Self, Vec<T>)> {
         if !(MIN_SEGMENT..=MAX_SEGMENT).contains(&target) {
-            return Err(invalid("NEXUS_SEGMENT_BYTES outside 64 KiB..4 GiB"));
+            return Err(invalid("SPLAV_SEGMENT_BYTES outside 64 KiB..4 GiB"));
         }
         ensure_dir(dir)?;
         let final_dir = dir.join("segments");
@@ -511,23 +562,23 @@ impl Wal {
     }
     pub fn metrics(&self) -> String {
         format!(concat!(
-            "# TYPE nexus_wal_syncs_total counter\nnexus_wal_syncs_total {}\n",
-            "# TYPE nexus_wal_synced_events_total counter\nnexus_wal_synced_events_total {}\n",
-            "# TYPE nexus_wal_sync_duration_seconds_total counter\nnexus_wal_sync_duration_seconds_total {}\n",
-            "# TYPE nexus_wal_max_batch_events gauge\nnexus_wal_max_batch_events {}\n",
-            "# TYPE nexus_wal_segments gauge\nnexus_wal_segments {}\n",
-            "# TYPE nexus_wal_segment_bytes gauge\nnexus_wal_segment_bytes {}\n",
-            "# TYPE nexus_wal_active_segment_bytes gauge\nnexus_wal_active_segment_bytes {}\n",
-            "# TYPE nexus_wal_segment_rotations_total counter\nnexus_wal_segment_rotations_total {}\n",
-            "# TYPE nexus_wal_synced_bytes_total counter\nnexus_wal_synced_bytes_total {}\n",
-            "# TYPE nexus_wal_max_batch_bytes gauge\nnexus_wal_max_batch_bytes {}\n",
-            "# TYPE nexus_wal_last_batch_bytes gauge\nnexus_wal_last_batch_bytes {}\n",
-            "# TYPE nexus_wal_append_watermark_records gauge\nnexus_wal_append_watermark_records {}\n",
-            "# TYPE nexus_wal_durable_watermark_records gauge\nnexus_wal_durable_watermark_records {}\n",
-            "# TYPE nexus_wal_append_watermark_bytes gauge\nnexus_wal_append_watermark_bytes {}\n",
-            "# TYPE nexus_wal_durable_watermark_bytes gauge\nnexus_wal_durable_watermark_bytes {}\n",
-            "# TYPE nexus_wal_pending_records gauge\nnexus_wal_pending_records {}\n",
-            "# TYPE nexus_wal_pending_bytes gauge\nnexus_wal_pending_bytes {}\n"
+            "# TYPE splav_wal_syncs_total counter\nsplav_wal_syncs_total {}\n",
+            "# TYPE splav_wal_synced_events_total counter\nsplav_wal_synced_events_total {}\n",
+            "# TYPE splav_wal_sync_duration_seconds_total counter\nsplav_wal_sync_duration_seconds_total {}\n",
+            "# TYPE splav_wal_max_batch_events gauge\nsplav_wal_max_batch_events {}\n",
+            "# TYPE splav_wal_segments gauge\nsplav_wal_segments {}\n",
+            "# TYPE splav_wal_segment_bytes gauge\nsplav_wal_segment_bytes {}\n",
+            "# TYPE splav_wal_active_segment_bytes gauge\nsplav_wal_active_segment_bytes {}\n",
+            "# TYPE splav_wal_segment_rotations_total counter\nsplav_wal_segment_rotations_total {}\n",
+            "# TYPE splav_wal_synced_bytes_total counter\nsplav_wal_synced_bytes_total {}\n",
+            "# TYPE splav_wal_max_batch_bytes gauge\nsplav_wal_max_batch_bytes {}\n",
+            "# TYPE splav_wal_last_batch_bytes gauge\nsplav_wal_last_batch_bytes {}\n",
+            "# TYPE splav_wal_append_watermark_records gauge\nsplav_wal_append_watermark_records {}\n",
+            "# TYPE splav_wal_durable_watermark_records gauge\nsplav_wal_durable_watermark_records {}\n",
+            "# TYPE splav_wal_append_watermark_bytes gauge\nsplav_wal_append_watermark_bytes {}\n",
+            "# TYPE splav_wal_durable_watermark_bytes gauge\nsplav_wal_durable_watermark_bytes {}\n",
+            "# TYPE splav_wal_pending_records gauge\nsplav_wal_pending_records {}\n",
+            "# TYPE splav_wal_pending_bytes gauge\nsplav_wal_pending_bytes {}\n"
         ), self.syncs, self.synced_events, self.sync_seconds, self.max_batch, self.segment_id + 1, self.sealed_bytes + self.position, self.position, self.rotations, self.synced_bytes, self.max_batch_bytes, self.last_batch_bytes,
             self.appended.records, self.durable.records, self.appended.frame_bytes, self.durable.frame_bytes,
             self.pending, self.pending_bytes)
@@ -544,7 +595,7 @@ mod tests {
     impl Temp {
         fn new() -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "nexus-segments-{}-{}-{}",
+                "splav-segments-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

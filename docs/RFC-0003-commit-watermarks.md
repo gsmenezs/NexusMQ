@@ -37,12 +37,12 @@ is introduced. Future compaction requires a durable base-position design.
 
 All are gauges, with no additional labels:
 
-- nexus_wal_append_watermark_records
-- nexus_wal_durable_watermark_records
-- nexus_wal_append_watermark_bytes
-- nexus_wal_durable_watermark_bytes
-- nexus_wal_pending_records
-- nexus_wal_pending_bytes
+- splav_wal_append_watermark_records
+- splav_wal_durable_watermark_records
+- splav_wal_append_watermark_bytes
+- splav_wal_durable_watermark_bytes
+- splav_wal_pending_records
+- splav_wal_pending_bytes
 
 A successful metrics request is a coordinator barrier and normally observes
 zero pending frames. These gauges are not live in-flight telemetry; a fenced
@@ -54,6 +54,6 @@ Unit tests cover rotation, failed synchronization, recovered prefix, zero-work
 commit, pending accounting mismatch, and a read-only command observing a
 speculative group. The dedicated process-crash test checks both watermarks and
 frame CRC/length/sequence against actual files before crash, immediately after
-restart and after retries and consumption. NexusBench checks all six gauges
+restart and after retries and consumption. SplavBench checks all six gauges
 and file size/accounting for fresh directories when the metrics are available.
 No production performance or power-loss claims are made.

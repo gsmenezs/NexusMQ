@@ -3,7 +3,7 @@
 import json, os, urllib.request, urllib.error, time
 URL='http://127.0.0.1:8080/v1/command'
 def cmd(role, op, http_status=200, **args):
-    req=urllib.request.Request(URL, data=json.dumps(dict(op=op,**args)).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['NEXUS_'+role+'_TOKEN']})
+    req=urllib.request.Request(URL, data=json.dumps(dict(op=op,**args)).encode(), headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['SPLAV_'+role+'_TOKEN']})
     try:
         with urllib.request.urlopen(req, timeout=10) as res: status,body=res.status,json.load(res)
     except urllib.error.HTTPError as e: status,body=e.code,json.load(e)
@@ -29,11 +29,11 @@ cmd('CONSUME','ack',topic=T,subscription='financeiro',offset=0,receipt=d['receip
 d=cmd('CONSUME','fetch',topic=T,subscription='auditoria');assert len(d['messages'])==1
 cmd('CONSUME','commit',topic=T,subscription='auditoria',expected=0,next=1)
 # 'expected' is an API field too; use raw request for offset-reset authorization.
-req=urllib.request.Request(URL,data=json.dumps({'op':'reset_offset','topic':T,'subscription':'auditoria','expected':1,'next':0}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['NEXUS_VIEW_TOKEN']})
+req=urllib.request.Request(URL,data=json.dumps({'op':'reset_offset','topic':T,'subscription':'auditoria','expected':1,'next':0}).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['SPLAV_VIEW_TOKEN']})
 try:
     urllib.request.urlopen(req,timeout=10);raise AssertionError('viewer may reset offset')
 except urllib.error.HTTPError as e: assert e.code==403
 assert cmd('AUDIT','audit')['events']
-req=urllib.request.Request('http://127.0.0.1:8080/metrics',headers={'Authorization':'Bearer '+os.environ['NEXUS_METRICS_TOKEN']})
-with urllib.request.urlopen(req,timeout=10) as res: assert b'nexus_subscription_pending_messages' in res.read()
+req=urllib.request.Request('http://127.0.0.1:8080/metrics',headers={'Authorization':'Bearer '+os.environ['SPLAV_METRICS_TOKEN']})
+with urllib.request.urlopen(req,timeout=10) as res: assert b'splav_subscription_pending_messages' in res.read()
 print('Smoke test: OK')
