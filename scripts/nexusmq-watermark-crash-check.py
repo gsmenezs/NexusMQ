@@ -50,7 +50,7 @@ class HTTPFailure(RuntimeError):
 
 
 def main():
-    binary = ROOT / 'target/release/nexusmq'
+    binary = ROOT / 'target/release/splavmq'
     principals = ROOT / 'config/principals.json'
     require(binary.is_file() and principals.is_file(), 'Run from the NexusMQ project root after cargo build --release --locked')
     with tempfile.TemporaryDirectory(prefix='nexus-crash-') as tmp:

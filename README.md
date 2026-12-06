@@ -1,4 +1,6 @@
-# NexusMQ • 0.1.0-alpha.1
+# SplavMQ • 0.1.0-alpha.1
+
+> **SplavMQ (formerly NexusMQ)** — experimental local broker. The current executable is `target/release/splavmq`. Existing `NEXUS_*` environment variables, `nexus_*` Prometheus metrics, script filenames and on-disk identifiers remain compatible. The source tree and remote retain their existing names until the repository rename is approved. See [the identity transition](docs/REBRANDING.md).
 
 Primeiro código-fonte do projeto. **Protótipo local, não compilado neste ambiente, não homologado e proibido para produção.** Rust é a linguagem definitiva proposta para o core. O serviço usa HTTP somente em loopback; não é ainda o protocolo nativo definitivo. Não há Raft, TLS, federação, Kafka/AMQP nem suporte real a z/OS nesta versão. O rótulo de plataforma nos exemplos é cadastral.
 
@@ -63,7 +65,7 @@ Consulte `docs/RFC-0001.md` para o contrato de arquitetura e `docs/ROADMAP.md` p
 
 ## Alpha.2.1 - Opportunistic Group Commit
 
-The NexusMQ storage engine now supports opportunistic
+The SplavMQ storage engine now supports opportunistic
 group commit with durable synchronization before
 acknowledgement.
 
@@ -99,7 +101,7 @@ performance guarantees.
 
 ## Alpha.2.3 - Binary Segmented Log
 
-NexusMQ introduces versioned binary storage, configurable
+SplavMQ introduces versioned binary storage, configurable
 segments, automatic rotation, integrity verification,
 legacy WAL migration and multi-segment crash recovery.
 
@@ -128,7 +130,7 @@ not production performance guarantees.
 
 ## Alpha.2.4 - Compact WAL, Byte-Aware Batching & Commit Watermarks
 
-The Nexus Adaptive Log Engine (NALE) introduces:
+The Nexus Adaptive Log Engine (Splav Engine) introduces:
 
 - Compact Binary V2 event encoding with variable-length integers and field dictionaries.
 - Byte-aware group commit with an experimental default target of 2 MiB.

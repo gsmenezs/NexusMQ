@@ -299,20 +299,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexusmq"
-version = "0.1.0-alpha.2.4"
-dependencies = [
- "axum",
- "crc32fast",
- "fs2",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tokio",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -451,6 +437,20 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "splavmq"
+version = "0.1.0-alpha.2.4"
+dependencies = [
+ "axum",
+ "crc32fast",
+ "fs2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
 ]
 
 [[package]]

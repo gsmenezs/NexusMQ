@@ -146,7 +146,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=Path.cwd())
     parser.add_argument('--old', type=Path, required=True)
-    parser.add_argument('--new', type=Path, default=Path('target/release/nexusmq'))
+    parser.add_argument('--new', type=Path, default=Path('target/release/splavmq'))
     parser.add_argument('--messages', type=int, default=100000)
     parser.add_argument('--workers', type=int, default=16)
     parser.add_argument('--payload-bytes', type=int, default=1024)

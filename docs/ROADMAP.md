@@ -1,4 +1,4 @@
-# NexusMQ Engineering Roadmap
+# SplavMQ Engineering Roadmap
 
 ## Strategic phases
 
@@ -13,7 +13,7 @@
 | 6 - Geo-distribution | Federation, global namespace, ownership, active-active, active-standby and witness | Planned |
 | 7 - Enterprise | z/OS bridges, XA, SDKs, schema registry, s390x, POWER and compliance | Planned |
 
-## Nexus Adaptive Log Engine (NALE)
+## Nexus Adaptive Log Engine (Splav Engine)
 
 | Milestone | Component | Status |
 |---|---|---|

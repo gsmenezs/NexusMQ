@@ -124,7 +124,7 @@ def run(args):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--binary',type=Path,default=ROOT/'target/release/nexusmq')
+    p.add_argument('--binary',type=Path,default=ROOT/'target/release/splavmq')
     p.add_argument('--shards',type=int,choices=[1,2,4,8,16],default=4)
     p.add_argument('--topics',type=int,choices=[1,16],default=16)
     p.add_argument('--workers',type=int,choices=[16,32,64],default=16)

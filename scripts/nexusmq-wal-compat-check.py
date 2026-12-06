@@ -35,7 +35,7 @@ class HTTPFailure(RuntimeError):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--writer-binary', type=Path, required=True, help='Previously released NexusMQ executable')
-    parser.add_argument('--reader-binary', type=Path, default=ROOT / 'target/release/nexusmq', help='Candidate NexusMQ executable')
+    parser.add_argument('--reader-binary', type=Path, default=ROOT / 'target/release/splavmq', help='Candidate NexusMQ executable')
     parser.add_argument('--require-segments', action='store_true', help='Verify segmented migration and reject the legacy writer after upgrade')
     args = parser.parse_args()
     writer = args.writer_binary.resolve(strict=True)

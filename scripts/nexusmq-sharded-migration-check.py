@@ -66,7 +66,7 @@ def count_records(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, default=ROOT/'target/release/nexusmq')
+    parser.add_argument('--binary', type=Path, default=ROOT/'target/release/splavmq')
     parser.add_argument('--old', type=Path, default=ROOT.parent/'build-baselines/alpha.2.4/nexusmq')
     parser.add_argument('--stage-b', type=Path, default=ROOT.parent/'build-baselines/alpha.2.5b/nexusmq')
     args = parser.parse_args()

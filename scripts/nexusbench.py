@@ -281,7 +281,7 @@ def run_case(args, workers):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, default=Path.cwd())
-    parser.add_argument('--binary', type=Path, help='Broker executable; defaults to project target/release/nexusmq')
+    parser.add_argument('--binary', type=Path, help='Broker executable; defaults to project target/release/splavmq')
     parser.add_argument('--messages', type=int, default=2000)
     parser.add_argument('--workers', type=int, nargs='+', default=[1, 4, 16])
     parser.add_argument('--payload-bytes', type=int, default=1024)
@@ -295,7 +295,7 @@ def main():
             1 <= args.batch <= 50 and args.duplicates >= 1 and
             all(1 <= w <= min(32, args.messages) for w in args.workers)):
         parser.error('messages 1..100000, payload 2..65536, batch 1..50, workers 1..min(32,messages), duplicates >=1')
-    args.binary = (args.binary or args.project / 'target/release/nexusmq').resolve()
+    args.binary = (args.binary or args.project / 'target/release/splavmq').resolve()
     if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
         parser.error(f'not an executable broker: {args.binary}')
     for path in ['config/principals.json']:

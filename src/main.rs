@@ -281,7 +281,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    eprintln!("NexusMQ alpha local-only at http://{addr}; audit={audit}; shards={count}");
+    eprintln!("SplavMQ alpha local-only at http://{addr}; audit={audit}; shards={count}");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

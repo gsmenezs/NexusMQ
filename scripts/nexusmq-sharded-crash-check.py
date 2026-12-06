@@ -134,7 +134,7 @@ def run(args):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--binary',type=Path,default=ROOT/'target/release/nexusmq')
+    p.add_argument('--binary',type=Path,default=ROOT/'target/release/splavmq')
     p.add_argument('--group-bytes',type=int,choices=[1,4096,131072,2097152],default=2097152)
     p.add_argument('--data-root',type=Path)
     args=p.parse_args(); args.binary=args.binary.resolve()
