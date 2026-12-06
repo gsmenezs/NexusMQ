@@ -1,4 +1,4 @@
-# NALE: Deterministic Shard Router (Alpha.2.5-A)
+# Splav Engine: Deterministic Shard Router (Alpha.2.5-A)
 
 Status: development candidate. Scope: topic ownership and command classification only.
 

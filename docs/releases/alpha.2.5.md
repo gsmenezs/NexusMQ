@@ -1,6 +1,6 @@
 # 0.1.0-alpha.2.5 — Parallel Shard Engine (release draft)
 
-Status: experimental local broker; functional validation completed before rebranding. The renamed executable, final version, and release tag are not yet validated or published.
+Status: experimental local broker; functional validation completed before rebranding. The complete configuration namespace cutover requires a fresh compatibility and quality gate; the release tag is not yet published.
 
 ## Changes
 
@@ -36,4 +36,4 @@ Default one shard, group max batch 32, group target 2 MiB, wait 0 us, segment 25
 
 ## Before publication
 
-Complete rebranding compatibility gate, confirm new name availability, preserve raw benchmark evidence and candidate checksums, bump Cargo version and lock root version, run the final gate and publish annotated tag only after approval.
+Complete the configuration namespace compatibility gate, confirm name availability, preserve raw benchmark evidence and candidate checksums, and publish an annotated tag only after approval.

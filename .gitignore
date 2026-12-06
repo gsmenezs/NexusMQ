@@ -59,4 +59,4 @@ Thumbs.db
 *.zip
 *.tar.gz
 # Temporary migration scripts
-/fix_nexusMQ.py
+/fix_splavMQ.py

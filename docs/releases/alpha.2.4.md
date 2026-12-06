@@ -1,6 +1,8 @@
-# NexusMQ v0.1.0-alpha.2.4 — Compact WAL, Byte-Aware Batching & Commit Watermarks
+# SplavMQ v0.1.0-alpha.2.4 — Compact WAL, Byte-Aware Batching & Commit Watermarks
 
-Development preview of the Nexus Adaptive Log Engine (NALE). This release candidate remains a single-node, single-owner broker. It is not production-ready.
+> Historical release: terminology updated for the current documentation. Consult the original Git tag for the exact historical text and configuration.
+
+Development preview of the Splav Engine. This release candidate remains a single-node, single-owner broker. It is not production-ready.
 
 ## Changes
 
@@ -14,10 +16,10 @@ Development preview of the Nexus Adaptive Log Engine (NALE). This release candid
 
 | Environment variable | Default |
 |---|---:|
-| `NEXUS_GROUP_MAX_BATCH` | 32 |
-| `NEXUS_GROUP_MAX_BYTES` | 2097152 |
-| `NEXUS_GROUP_WAIT_US` | 0 |
-| `NEXUS_SEGMENT_BYTES` | 268435456 |
+| `SPLAV_GROUP_MAX_BATCH` | 32 |
+| `SPLAV_GROUP_MAX_BYTES` | 2097152 |
+| `SPLAV_GROUP_WAIT_US` | 0 |
+| `SPLAV_SEGMENT_BYTES` | 268435456 |
 
 These are experimental defaults, not production sizing recommendations.
 

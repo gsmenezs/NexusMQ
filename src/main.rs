@@ -199,7 +199,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(command) = args.next() {
         if command != "migrate-single-to-shards" {
             return Err(
-                "usage: nexusmq [migrate-single-to-shards SOURCE DESTINATION SHARDS]".into(),
+                "usage: splavmq [migrate-single-to-shards SOURCE DESTINATION SHARDS]".into(),
             );
         }
         let source = args.next().ok_or("missing source data directory")?;
@@ -219,7 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let config =
-        std::env::var("NEXUS_PRINCIPALS").unwrap_or_else(|_| "config/principals.json".into());
+        std::env::var("SPLAV_PRINCIPALS").unwrap_or_else(|_| "config/principals.json".into());
     let principals: Vec<Principal> = serde_json::from_slice(&std::fs::read(config)?)?;
     let mut identities = HashSet::new();
     let mut hashes = HashSet::new();
@@ -242,21 +242,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if resolved.is_empty() {
         return Err("no principals configured".into());
     }
-    let addr: SocketAddr = std::env::var("NEXUS_BIND")
+    let addr: SocketAddr = std::env::var("SPLAV_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()?;
     if !addr.ip().is_loopback() {
         return Err("alpha is local only; TLS/network policy not implemented".into());
     }
-    let audit = match std::env::var("NEXUS_AUDIT")
+    let audit = match std::env::var("SPLAV_AUDIT")
         .unwrap_or_else(|_| "true".into())
         .as_str()
     {
         "true" => true,
         "false" => false,
-        _ => return Err("NEXUS_AUDIT must be true or false".into()),
+        _ => return Err("SPLAV_AUDIT must be true or false".into()),
     };
-    let data = std::env::var("NEXUS_DATA").unwrap_or_else(|_| "data".into());
+    let data = std::env::var("SPLAV_DATA").unwrap_or_else(|_| "data".into());
     let count = shard_workers::count_from_env()?;
     let router = ShardRouter::new(count)?;
     let workers = shard_workers::start(

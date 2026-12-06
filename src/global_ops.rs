@@ -222,19 +222,19 @@ pub(crate) async fn metrics(app: &App) -> Result<String> {
     }
     let mut out = merge_metrics(snapshots)?;
     out.push_str(&format!(
-        "# TYPE nexus_shards_configured gauge\nnexus_shards_configured {}\n",
+        "# TYPE splav_shards_configured gauge\nsplav_shards_configured {}\n",
         app.workers.len()
     ));
     for (name, kind) in [
-        ("nexus_shard_healthy", "gauge"),
-        ("nexus_shard_inflight_commands", "gauge"),
-        ("nexus_shard_admission_rejected_total", "counter"),
+        ("splav_shard_healthy", "gauge"),
+        ("splav_shard_inflight_commands", "gauge"),
+        ("splav_shard_admission_rejected_total", "counter"),
     ] {
         out.push_str(&format!("# TYPE {name} {kind}\n"));
         for (id, worker) in app.workers.iter().enumerate() {
             let value = match name {
-                "nexus_shard_healthy" => 1,
-                "nexus_shard_inflight_commands" => worker.inflight() as u64,
+                "splav_shard_healthy" => 1,
+                "splav_shard_inflight_commands" => worker.inflight() as u64,
                 _ => worker.rejected(),
             };
             out.push_str(&format!("{name}{{shard=\"{id}\"}} {value}\n"));
@@ -362,7 +362,7 @@ mod tests {
         use crate::engine::{Engine, Principal, Role};
         use crate::shard_router::ShardRouter;
         let dir = std::env::temp_dir().join(format!(
-            "nexus-global-{}-{}",
+            "splav-global-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

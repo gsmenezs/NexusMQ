@@ -4,7 +4,7 @@ Status: development candidate. No distributed consensus or production HA.
 
 ## Scope
 
-`NEXUS_SHARDS` accepts 1..64, defaults to 1, and is immutable for an initialized multi-shard data root. Topic ownership uses `fnv1a64-topic-v1`. Each worker owns an independent engine, queue, group commit coordinator, WAL and watermarks. No topic or subscription state is shared between workers. Topics preserve their existing topic-local offsets, idempotency keys and message IDs. A single hot topic remains limited to its owner. Cross-topic order and cross-shard transactions are not provided.
+`SPLAV_SHARDS` accepts 1..64, defaults to 1, and is immutable for an initialized multi-shard data root. Topic ownership uses `fnv1a64-topic-v1`. Each worker owns an independent engine, queue, group commit coordinator, WAL and watermarks. No topic or subscription state is shared between workers. Topics preserve their existing topic-local offsets, idempotency keys and message IDs. A single hot topic remains limited to its owner. Cross-topic order and cross-shard transactions are not provided.
 
 The HTTP adapter routes commands after authentication, and the owner executes existing authorization and durable completion logic. A misrouted internal command fences the affected engine. On replay the recovered topic names must belong to that engine. Delivery receipts remain scoped to `(topic, subscription, offset, principal)`; multi-shard numeric receipts encode `64 * event_sequence + shard_id` with checked arithmetic. The single-shard receipt format remains unchanged. Receipts are not cryptographic capabilities.
 
@@ -20,8 +20,8 @@ Multi-shard startup validates the count, routing identifier, directory set, owne
 
 ## Global operations and observability
 
-Until stage D, `overview`, `audit` and `/metrics` return HTTP 503 for authorized clients in multi-shard mode rather than pretending shard zero is the complete broker. Existing authentication/authorization checks apply; these rejected global requests are not recorded in a shard audit. Topic-local audit/activity records and durable watermarks continue to be persisted. Audit event IDs are local sequences; global audit identity will include shard identity in stage D. The console and existing NexusBench require the global APIs and must use single-shard mode until stage D. Multi-shard mode is opt-in and experimental.
+Until stage D, `overview`, `audit` and `/metrics` return HTTP 503 for authorized clients in multi-shard mode rather than pretending shard zero is the complete broker. Existing authentication/authorization checks apply; these rejected global requests are not recorded in a shard audit. Topic-local audit/activity records and durable watermarks continue to be persisted. Audit event IDs are local sequences; global audit identity will include shard identity in stage D. The console and existing SplavBench require the global APIs and must use single-shard mode until stage D. Multi-shard mode is opt-in and experimental.
 
 ## Validation
 
-Run the full Rust quality gate, then the isolated `scripts/nexusmq-shard-workers-check.py`, single-shard cross-version compatibility and smoke tests. Measure throughput only after global observability and the multi-topic benchmark are implemented. A shared storage device can limit scaling; this design does not promise linear speedup.
+Run the full Rust quality gate, then the isolated `scripts/splavmq-shard-workers-check.py`, single-shard cross-version compatibility and smoke tests. Measure throughput only after global observability and the multi-topic benchmark are implemented. A shared storage device can limit scaling; this design does not promise linear speedup.

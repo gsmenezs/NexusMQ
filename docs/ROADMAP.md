@@ -13,7 +13,7 @@
 | 6 - Geo-distribution | Federation, global namespace, ownership, active-active, active-standby and witness | Planned |
 | 7 - Enterprise | z/OS bridges, XA, SDKs, schema registry, s390x, POWER and compliance | Planned |
 
-## Nexus Adaptive Log Engine (Splav Engine)
+## Splav Engine (Splav Engine)
 
 | Milestone | Component | Status |
 |---|---|---|

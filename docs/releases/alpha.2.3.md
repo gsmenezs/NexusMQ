@@ -1,4 +1,6 @@
-# NexusMQ v0.1.0-alpha.2.3
+# SplavMQ v0.1.0-alpha.2.3
+
+> Historical release: terminology updated for the current documentation. Consult the original Git tag for the exact historical text and configuration.
 
 ## Binary Segmented Log
 
@@ -23,15 +25,15 @@
 - Default segment size: 256 MiB.
 - Minimum segment size: 64 KiB.
 - Maximum segment size: 4 GiB.
-- Configuration: NEXUS_SEGMENT_BYTES.
+- Configuration: SPLAV_SEGMENT_BYTES.
 - Explicit little-endian encoding.
 
 ### Storage metrics
 
-- nexus_wal_segments
-- nexus_wal_segment_bytes
-- nexus_wal_active_segment_bytes
-- nexus_wal_segment_rotations_total
+- splav_wal_segments
+- splav_wal_segment_bytes
+- splav_wal_active_segment_bytes
+- splav_wal_segment_rotations_total
 
 ### Benchmark environment
 

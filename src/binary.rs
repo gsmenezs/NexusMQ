@@ -385,7 +385,7 @@ mod tests {
     }
     #[test]
     fn binary_roundtrip_and_malformed_values() {
-        let v = json!({"null":null,"bool":[true,false],"signed":i64::MIN,"unsigned":u64::MAX,"float":1.125,"text":"Nexus 日本語 🚀","nested":[{},[],{"x":-1}]});
+        let v = json!({"null":null,"bool":[true,false],"signed":i64::MIN,"unsigned":u64::MAX,"float":1.125,"text":"Splav 日本語 🚀","nested":[{},[],{"x":-1}]});
         let bytes = encode(&v).unwrap();
         assert_eq!(decode::<Value>(&bytes).unwrap(), v);
         for n in 0..bytes.len() {

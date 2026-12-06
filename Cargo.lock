@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "splavmq"
-version = "0.1.0-alpha.2.4"
+version = "0.1.0-alpha.2.5"
 dependencies = [
  "axum",
  "crc32fast",

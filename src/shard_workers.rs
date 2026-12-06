@@ -23,10 +23,10 @@ fn invalid(message: &str) -> io::Error {
 }
 
 pub(crate) fn count_from_env() -> io::Result<usize> {
-    match std::env::var("NEXUS_SHARDS") {
+    match std::env::var("SPLAV_SHARDS") {
         Ok(raw) => raw
             .parse()
-            .map_err(|_| invalid("NEXUS_SHARDS must be in 1..=64")),
+            .map_err(|_| invalid("SPLAV_SHARDS must be in 1..=64")),
         Err(std::env::VarError::NotPresent) => Ok(1),
         Err(e) => Err(io::Error::other(e)),
     }
@@ -344,7 +344,7 @@ mod tests {
     impl Temp {
         fn new() -> Self {
             Self(std::env::temp_dir().join(format!(
-                    "nexus-shards-{}-{}",
+                    "splav-shards-{}-{}",
                     std::process::id(),
                     SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -484,7 +484,7 @@ mod migration_tests {
     impl Temp {
         fn new() -> Self {
             let p = std::env::temp_dir().join(format!(
-                "nexus-migration-{}-{}",
+                "splav-migration-{}-{}",
                 std::process::id(),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)

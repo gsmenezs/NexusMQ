@@ -62,20 +62,20 @@ it is not a general Prometheus exposition parser.
 
 New multi-shard-only series:
 
-- `nexus_shards_configured` (gauge): configured number of shards.
-- `nexus_shard_healthy{shard}` (gauge): 1 for each worker read successfully
+- `splav_shards_configured` (gauge): configured number of shards.
+- `splav_shard_healthy{shard}` (gauge): 1 for each worker read successfully
   during a successful scrape. A failed/incomplete scrape returns 503 instead
   of synthetic zero values; use Prometheus `up` for scrape failure detection.
-- `nexus_shard_inflight_commands{shard}` (gauge): occupied admission permits
+- `splav_shard_inflight_commands{shard}` (gauge): occupied admission permits
   sampled after collection, including internal reads and metrics requests;
   not a count of messages in delivery leases.
-- `nexus_shard_admission_rejected_total{shard}` (counter): failures to acquire
+- `splav_shard_admission_rejected_total{shard}` (counter): failures to acquire
   global or local worker admission, attributed to the target shard. Does not
   count every possible HTTP 503. Resets on broker restart.
 
 Existing subscription metrics include queue/stream lag, ready, inflight,
 retry, DLQ and overdue leases. Existing label names and metric types remain.
-The group metric `nexus_group_closed_by_metrics_total` also counts closing a
+The group metric `splav_group_closed_by_metrics_total` also counts closing a
 batch at a global read barrier in this increment. Watermarks are local positions,
 not broker-wide sequence numbers; summing them gives a volume, not a commit
 position. Pending WAL metrics usually read zero because of worker barriers.

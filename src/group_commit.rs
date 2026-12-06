@@ -37,14 +37,14 @@ impl Settings {
             }
         }
         Ok(Self {
-            max_batch: setting("NEXUS_GROUP_MAX_BATCH", 32, 1, CAPACITY)?,
+            max_batch: setting("SPLAV_GROUP_MAX_BATCH", 32, 1, CAPACITY)?,
             max_bytes: setting(
-                "NEXUS_GROUP_MAX_BYTES",
+                "SPLAV_GROUP_MAX_BYTES",
                 2 * 1024 * 1024,
                 1,
                 64 * 1024 * 1024,
             )? as u64,
-            wait: Duration::from_micros(setting("NEXUS_GROUP_WAIT_US", 0, 0, 2000)? as u64),
+            wait: Duration::from_micros(setting("SPLAV_GROUP_WAIT_US", 0, 0, 2000)? as u64),
         })
     }
 }
@@ -87,7 +87,7 @@ pub fn start(
 ) -> io::Result<SyncSender<Work>> {
     let (tx, rx) = mpsc::sync_channel(CAPACITY);
     let _worker = std::thread::Builder::new()
-        .name(format!("nexus-commit-{shard_id}"))
+        .name(format!("splav-commit-{shard_id}"))
         .spawn(move || {
             // Keep the root lock until this engine and all its queued work are dropped.
             let _layout_guard = layout_guard;
@@ -126,12 +126,12 @@ impl BatchStats {
     }
     fn metrics(&self, settings: &Settings) -> String {
         format!(concat!(
-            "# TYPE nexus_group_target_bytes gauge\nnexus_group_target_bytes {}\n",
-            "# TYPE nexus_group_closed_by_bytes_total counter\nnexus_group_closed_by_bytes_total {}\n",
-            "# TYPE nexus_group_closed_by_commands_total counter\nnexus_group_closed_by_commands_total {}\n",
-            "# TYPE nexus_group_closed_by_drained_total counter\nnexus_group_closed_by_drained_total {}\n",
-            "# TYPE nexus_group_closed_by_deadline_total counter\nnexus_group_closed_by_deadline_total {}\n",
-            "# TYPE nexus_group_closed_by_metrics_total counter\nnexus_group_closed_by_metrics_total {}\n"
+            "# TYPE splav_group_target_bytes gauge\nsplav_group_target_bytes {}\n",
+            "# TYPE splav_group_closed_by_bytes_total counter\nsplav_group_closed_by_bytes_total {}\n",
+            "# TYPE splav_group_closed_by_commands_total counter\nsplav_group_closed_by_commands_total {}\n",
+            "# TYPE splav_group_closed_by_drained_total counter\nsplav_group_closed_by_drained_total {}\n",
+            "# TYPE splav_group_closed_by_deadline_total counter\nsplav_group_closed_by_deadline_total {}\n",
+            "# TYPE splav_group_closed_by_metrics_total counter\nsplav_group_closed_by_metrics_total {}\n"
         ), settings.max_bytes, self.bytes, self.commands, self.drained, self.deadline, self.metrics)
     }
 }
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn coordinator_groups_commands_and_keeps_metrics_barrier() {
-        let dir = Temp(std::env::temp_dir().join(format!("nexus-group-test-{}-{}",
+        let dir = Temp(std::env::temp_dir().join(format!("splav-group-test-{}-{}",
             std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())));
         let engine = Engine::open(&dir.0, true).unwrap();
         let (tx, rx) = mpsc::sync_channel(CAPACITY);
@@ -329,14 +329,14 @@ mod tests {
             .blocking_recv()
             .unwrap()
             .unwrap_or_else(|_| panic!("metrics failed"));
-        assert!(metrics.contains("nexus_wal_syncs_total 1\n"));
-        assert!(metrics.contains("nexus_wal_synced_events_total 2\n"));
-        assert!(metrics.contains("nexus_wal_max_batch_events 2\n"));
+        assert!(metrics.contains("splav_wal_syncs_total 1\n"));
+        assert!(metrics.contains("splav_wal_synced_events_total 2\n"));
+        assert!(metrics.contains("splav_wal_max_batch_events 2\n"));
         assert_eq!(capacity.available_permits(), CAPACITY);
     }
     #[test]
     fn byte_target_splits_collected_commands_and_keeps_fifo() {
-        let dir = Temp(std::env::temp_dir().join(format!("nexus-byte-test-{}-{}",
+        let dir = Temp(std::env::temp_dir().join(format!("splav-byte-test-{}-{}",
             std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())));
         let engine = Engine::open(&dir.0, true).unwrap();
         let (tx, rx) = mpsc::sync_channel(CAPACITY);
@@ -400,12 +400,12 @@ mod tests {
             .blocking_recv()
             .unwrap()
             .unwrap_or_else(|_| panic!("metrics failed"));
-        assert!(text.contains("nexus_wal_syncs_total 3\n"));
-        assert!(text.contains("nexus_wal_synced_events_total 4\n"));
-        assert!(text.contains("nexus_wal_max_batch_events 2\n"));
-        assert!(text.contains("nexus_group_closed_by_bytes_total 2\n"));
-        assert!(text.contains("nexus_group_closed_by_metrics_total 1\n"));
-        assert!(text.contains("nexus_group_target_bytes 4096\n"));
+        assert!(text.contains("splav_wal_syncs_total 3\n"));
+        assert!(text.contains("splav_wal_synced_events_total 4\n"));
+        assert!(text.contains("splav_wal_max_batch_events 2\n"));
+        assert!(text.contains("splav_group_closed_by_bytes_total 2\n"));
+        assert!(text.contains("splav_group_closed_by_metrics_total 1\n"));
+        assert!(text.contains("splav_group_target_bytes 4096\n"));
         assert_eq!(capacity.available_permits(), CAPACITY);
     }
 }

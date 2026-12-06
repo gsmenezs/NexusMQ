@@ -1299,14 +1299,14 @@ impl Engine {
         let overview = self.overview(now());
         let mut out = String::new();
         for (name, field) in [
-            ("nexus_subscription_pending_messages", "lag"),
-            ("nexus_subscription_ready_messages", "ready"),
-            ("nexus_subscription_inflight_messages", "inflight"),
-            ("nexus_subscription_retry_messages", "retry"),
-            ("nexus_subscription_dlq_messages", "dlq"),
-            ("nexus_subscription_overdue_leases", "overdue"),
+            ("splav_subscription_pending_messages", "lag"),
+            ("splav_subscription_ready_messages", "ready"),
+            ("splav_subscription_inflight_messages", "inflight"),
+            ("splav_subscription_retry_messages", "retry"),
+            ("splav_subscription_dlq_messages", "dlq"),
+            ("splav_subscription_overdue_leases", "overdue"),
             (
-                "nexus_subscription_oldest_pending_milliseconds",
+                "splav_subscription_oldest_pending_milliseconds",
                 "oldest_pending_ms",
             ),
         ] {
@@ -1321,12 +1321,12 @@ impl Engine {
                 ));
             }
         }
-        out.push_str("# TYPE nexus_application_operations_total counter\n");
+        out.push_str("# TYPE splav_application_operations_total counter\n");
         for a in self.activity.values() {
-            out.push_str(&format!("nexus_application_operations_total{{principal=\"{}\",topic=\"{}\",operation=\"{}\"}} {}\n",a.principal,a.topic,a.operation,a.count));
+            out.push_str(&format!("splav_application_operations_total{{principal=\"{}\",topic=\"{}\",operation=\"{}\"}} {}\n",a.principal,a.topic,a.operation,a.count));
         }
         out.push_str(&format!(
-            "# TYPE nexus_wal_events_total counter\nnexus_wal_events_total {}\n",
+            "# TYPE splav_wal_events_total counter\nsplav_wal_events_total {}\n",
             self.seq
         ));
         out.push_str(&self.wal.metrics());
@@ -1347,7 +1347,7 @@ mod tests {
     impl Temp {
         fn new() -> Self {
             let p = std::env::temp_dir().join(format!(
-                "nexusmq-{}-{}-{}",
+                "splavmq-{}-{}-{}",
                 std::process::id(),
                 now(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -1428,7 +1428,7 @@ mod tests {
         assert!(e
             .metrics()
             .unwrap_or_else(|_| panic!("metrics failed"))
-            .contains("nexus_subscription_pending_messages"));
+            .contains("splav_subscription_pending_messages"));
     }
     #[test]
     fn retry_dlq_and_redrive() {
@@ -1548,9 +1548,9 @@ mod tests {
             let metrics = engine
                 .metrics()
                 .unwrap_or_else(|_| panic!("metrics failed"));
-            assert!(metrics.contains("nexus_wal_syncs_total 4\n"));
-            assert!(metrics.contains("nexus_wal_synced_events_total 7\n"));
-            assert!(metrics.contains("nexus_wal_max_batch_events 4\n"));
+            assert!(metrics.contains("splav_wal_syncs_total 4\n"));
+            assert!(metrics.contains("splav_wal_synced_events_total 7\n"));
+            assert!(metrics.contains("splav_wal_max_batch_events 4\n"));
         }
         let mut engine = Engine::open(&dir.0, true).unwrap();
         assert_eq!(publish(&mut engine, 5)["duplicate"], true);
@@ -1804,7 +1804,7 @@ mod migration_history_tests {
     impl Temp {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "nexus-history-{}-{}",
+                "splav-history-{}-{}",
                 std::process::id(),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)

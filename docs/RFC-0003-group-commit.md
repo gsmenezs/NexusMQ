@@ -11,14 +11,14 @@ If a write, state application or sync fails, the engine is fenced: all replies f
 
 ## Settings
 
-- NEXUS_GROUP_MAX_BATCH: 1..32 commands, default 32. A value of 1 preserves one-command sync semantics without a batching delay.
-- NEXUS_GROUP_WAIT_US: 0..2000 microseconds, default 0. Zero drains already queued jobs without deliberate waiting. Positive values are a collection budget, not a hard real-time deadline.
+- SPLAV_GROUP_MAX_BATCH: 1..32 commands, default 32. A value of 1 preserves one-command sync semantics without a batching delay.
+- SPLAV_GROUP_WAIT_US: 0..2000 microseconds, default 0. Zero drains already queued jobs without deliberate waiting. Positive values are a collection budget, not a hard real-time deadline.
 - Existing HTTP request body and payload limits remain. Admission bounds the number of accepted jobs, not total process memory or HTTP parsing/response buffers. No exact byte budget is implemented in this increment.
 
 ## Metrics
 
-Successful runtime WAL synchronizations, events synchronized, cumulative sync duration and largest successful group are exported as nexus_wal_syncs_total, nexus_wal_synced_events_total, nexus_wal_sync_duration_seconds_total and nexus_wal_max_batch_events. Startup/recovery syncs are excluded; these counters reset on restart. The benchmark adds a metrics read after its timed stages only. Its original workload and integrity checks remain unchanged. The mean events per sync is across all phases, not just publication.
+Successful runtime WAL synchronizations, events synchronized, cumulative sync duration and largest successful group are exported as splav_wal_syncs_total, splav_wal_synced_events_total, splav_wal_sync_duration_seconds_total and splav_wal_max_batch_events. Startup/recovery syncs are excluded; these counters reset on restart. The benchmark adds a metrics read after its timed stages only. Its original workload and integrity checks remain unchanged. The mean events per sync is across all phases, not just publication.
 
 ## Acceptance
 
-Run rustfmt, cargo check, Clippy with -D warnings, all unit tests, cargo deny, cargo audit, and the same NexusBench workload used for alpha.1. New tests cover ordered group processing, same-batch duplicate/conflict handling, replay, sync failure fencing, and a metrics barrier. Repeat with max batch 1 / wait 0 and with defaults to distinguish batching from worker changes. Real power-loss, disk failure, and sustained overload testing remain necessary. Single-owner processing, JSON WAL, linear queue scanning, no TLS and no replication remain limitations. No performance or security certification is claimed.
+Run rustfmt, cargo check, Clippy with -D warnings, all unit tests, cargo deny, cargo audit, and the same SplavBench workload used for alpha.1. New tests cover ordered group processing, same-batch duplicate/conflict handling, replay, sync failure fencing, and a metrics barrier. Repeat with max batch 1 / wait 0 and with defaults to distinguish batching from worker changes. Real power-loss, disk failure, and sustained overload testing remain necessary. Single-owner processing, JSON WAL, linear queue scanning, no TLS and no replication remain limitations. No performance or security certification is claimed.

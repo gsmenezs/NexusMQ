@@ -1,4 +1,4 @@
-# NALE — Multicore Scalability & Validation (Alpha.2.5-E)
+# Splav Engine — Multicore Scalability & Validation (Alpha.2.5-E)
 
 Status: experimental validation tooling. No broker source, storage, or dependency changes.
 
@@ -15,8 +15,8 @@ Four shards, sixteen producers, 64 warm confirmed publishes, 64 KiB segments. Se
 ## Commands
 
 ```
-python3 scripts/nexusmq-sharded-crash-check.py --group-bytes 2097152
-python3 scripts/nexusbench-sharded.py --shards 4 --messages 16000 --output /tmp/nx25e-pilot.json --consume
+python3 scripts/splavmq-sharded-crash-check.py --group-bytes 2097152
+python3 scripts/splavbench-sharded.py --shards 4 --messages 16000 --output /tmp/nx25e-pilot.json --consume
 ```
 
 Use `--data-root` to select an existing scratch directory on the same filesystem for every run. Output JSON must not exist. Benchmarks and crash checks use ephemeral credentials and never use the live broker's data or bind address. Do not run concurrent benchmarks. Existing global queries have no explicit deadline inside the broker; client timeouts bound individual test calls.
