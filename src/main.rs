@@ -1,6 +1,10 @@
 mod binary;
 mod engine;
+mod global_ops;
 mod group_commit;
+mod shard_router;
+mod shard_workers;
+use shard_router::{Route, ShardRouter};
 mod wal;
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, State},
@@ -9,28 +13,35 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use engine::{Actor, Command, Engine, Failure, Principal, Role};
-use group_commit::{CommandJob, Settings, Work, CAPACITY};
+use engine::{Actor, Command, Failure, Principal, Role};
+use group_commit::{CommandJob, Settings, Work};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     net::SocketAddr,
-    sync::{
-        mpsc::{SyncSender, TrySendError},
-        Arc,
-    },
+    sync::{mpsc::TrySendError, Arc},
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::{oneshot, Semaphore};
 
 #[derive(Clone)]
 struct App {
-    worker: SyncSender<Work>,
+    router: ShardRouter,
+    workers: Arc<Vec<shard_workers::ShardWorker>>,
+    global_queries: Arc<Semaphore>,
     principals: Arc<Vec<(Principal, [u8; 32])>>,
     capacity: Arc<Semaphore>,
 }
 impl App {
+    fn worker_for(&self, command: &Command) -> Option<&shard_workers::ShardWorker> {
+        match self.router.route(command) {
+            Route::Shard(id) => self.workers.get(id),
+            Route::Global if self.workers.len() == 1 => self.workers.first(),
+            Route::Global => None,
+        }
+    }
+
     fn authenticate(&self, headers: &HeaderMap, peer: SocketAddr) -> Actor {
         let token = headers
             .get(header::AUTHORIZATION)
@@ -68,7 +79,25 @@ async fn command(
     Json(cmd): Json<Command>,
 ) -> Response {
     let actor = app.authenticate(&headers, peer);
-    let permit = match app.capacity.clone().try_acquire_owned() {
+    if app.workers.len() > 1 && app.router.route(&cmd) == Route::Global {
+        return match global_ops::command(&app, actor, cmd).await {
+            Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
+            Err(failure) => error(failure),
+        };
+    }
+
+    let Some(worker) = app.worker_for(&cmd) else {
+        // Do not return a misleading partial global result in multi-shard mode.
+        return error(match actor.principal.as_ref() {
+            None => Failure::new(401, "authentication required"),
+            Some(p) if !cmd.allowed(p) => Failure::new(403, "forbidden"),
+            Some(_) => Failure::new(
+                503,
+                "global operations unavailable in experimental multi-shard mode",
+            ),
+        });
+    };
+    let permit = match worker.admit(&app.capacity) {
         Ok(permit) => permit,
         Err(_) => return error(Failure::new(503, "busy; retry with backoff")),
     };
@@ -79,7 +108,7 @@ async fn command(
         reply,
         permit,
     }));
-    if let Err(failure) = app.worker.try_send(work) {
+    if let Err(failure) = worker.sender.try_send(work) {
         return admission_error(failure);
     }
     match receiver.await {
@@ -102,12 +131,29 @@ async fn metrics(
         None => return error(Failure::new(401, "authentication required")),
         _ => return error(Failure::new(403, "forbidden")),
     }
-    let permit = match app.capacity.clone().try_acquire_owned() {
+    if app.workers.len() != 1 {
+        return match global_ops::metrics(&app).await {
+            Ok(value) => (
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        "text/plain; version=0.0.4; charset=utf-8",
+                    ),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                value,
+            )
+                .into_response(),
+            Err(failure) => error(failure),
+        };
+    }
+    let worker = &app.workers[0];
+    let permit = match worker.admit(&app.capacity) {
         Ok(permit) => permit,
         Err(_) => return error(Failure::new(503, "busy")),
     };
     let (reply, receiver) = oneshot::channel();
-    if let Err(failure) = app.worker.try_send(Work::Metrics { reply, permit }) {
+    if let Err(failure) = worker.sender.try_send(Work::Metrics { reply, permit }) {
         return admission_error(failure);
     }
     match receiver.await {
@@ -149,6 +195,29 @@ async fn css() -> impl IntoResponse {
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(command) = args.next() {
+        if command != "migrate-single-to-shards" {
+            return Err(
+                "usage: nexusmq [migrate-single-to-shards SOURCE DESTINATION SHARDS]".into(),
+            );
+        }
+        let source = args.next().ok_or("missing source data directory")?;
+        let destination = args.next().ok_or("missing destination data directory")?;
+        let count = args.next().ok_or("missing shard count")?;
+        let count: usize = count.to_str().ok_or("invalid shard count")?.parse()?;
+        if args.next().is_some() {
+            return Err("unexpected migration argument".into());
+        }
+        let records = shard_workers::migrate_single(
+            std::path::Path::new(&source),
+            std::path::Path::new(&destination),
+            count,
+        )?;
+        println!("PASS: OFFLINE SHARD MIGRATION; records={records}; shards={count}");
+        return Ok(());
+    }
+
     let config =
         std::env::var("NEXUS_PRINCIPALS").unwrap_or_else(|_| "config/principals.json".into());
     let principals: Vec<Principal> = serde_json::from_slice(&std::fs::read(config)?)?;
@@ -188,12 +257,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("NEXUS_AUDIT must be true or false".into()),
     };
     let data = std::env::var("NEXUS_DATA").unwrap_or_else(|_| "data".into());
-    let engine = Engine::open(std::path::Path::new(&data), audit)?;
-    let worker = group_commit::start(engine, Settings::from_env()?)?;
+    let count = shard_workers::count_from_env()?;
+    let router = ShardRouter::new(count)?;
+    let workers = shard_workers::start(
+        std::path::Path::new(&data),
+        count,
+        audit,
+        Settings::from_env()?,
+    )?;
     let state = App {
-        worker,
+        router,
+        workers: Arc::new(workers),
+        global_queries: Arc::new(Semaphore::new(1)),
         principals: Arc::new(resolved),
-        capacity: Arc::new(Semaphore::new(CAPACITY)),
+        capacity: Arc::new(Semaphore::new(shard_workers::global_capacity(count))),
     };
     let app = Router::new()
         .route("/", get(index))
@@ -204,7 +281,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    eprintln!("NexusMQ alpha local-only at http://{addr}; audit={audit}");
+    eprintln!("NexusMQ alpha local-only at http://{addr}; audit={audit}; shards={count}");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

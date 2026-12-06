@@ -84,7 +84,7 @@ pub enum Mode {
     Queue,
     Stream,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     CreateTopic {
@@ -163,7 +163,7 @@ impl Command {
             Self::Audit { .. } => "audit",
         }
     }
-    fn resource(&self) -> (Option<&str>, Option<&str>) {
+    pub(crate) fn resource(&self) -> (Option<&str>, Option<&str>) {
         match self {
             Self::CreateTopic { topic } | Self::Publish { topic, .. } => (Some(topic), None),
             Self::CreateSubscription {
@@ -205,10 +205,10 @@ impl Command {
                 subscription,
                 ..
             } => (Some(topic), Some(subscription)),
-            _ => (None, None),
+            Self::Overview | Self::Audit { .. } => (None, None),
         }
     }
-    fn allowed(&self, p: &Principal) -> bool {
+    pub(crate) fn allowed(&self, p: &Principal) -> bool {
         let role = match self {
             Self::Publish { .. } => p.role == Role::Publisher,
             Self::Poll { .. }
@@ -466,7 +466,7 @@ enum Change {
     },
 }
 #[derive(Serialize, Deserialize)]
-struct Event {
+pub(crate) struct Event {
     id: u64,
     change: Change,
     audit: Option<Audit>,
@@ -483,6 +483,8 @@ struct RecordContext<'a> {
 }
 
 pub struct Engine {
+    sequence_base: u64,
+    shard: Option<(crate::shard_router::ShardRouter, usize)>,
     wal: Wal,
     topics: BTreeMap<String, Topic>,
     audit_enabled: bool,
@@ -492,9 +494,134 @@ pub struct Engine {
     failed: bool,
 }
 impl Engine {
+    /// Read-only, authorized snapshot at a coordinator barrier. Global query
+    /// auditing is performed once on the designated owner, not on every shard.
+    pub(crate) fn global_read(&self, actor: &Actor, cmd: &Command) -> Result<Value> {
+        if self.failed || self.wal.append_watermark() != self.wal.durable_watermark() {
+            return Err(Failure::new(503, "engine unavailable"));
+        }
+        if !matches!(cmd, Command::Overview | Command::Audit { .. }) {
+            return Err(Failure::new(503, "invalid global read"));
+        }
+        let principal = actor
+            .principal
+            .as_ref()
+            .ok_or_else(|| Failure::new(401, "authentication required"))?;
+        if !cmd.allowed(principal) {
+            return Err(Failure::new(403, "forbidden"));
+        }
+        self.plan(principal, cmd).map(|(_, value, _, _)| value)
+    }
+
+    pub(crate) fn event_count(&self) -> u64 {
+        self.seq
+    }
+
+    /// Read the source history under its original exclusive storage lock.
+    pub(crate) fn migration_source(dir: &Path) -> std::io::Result<(std::fs::File, Vec<Event>)> {
+        let (guard, events) = Wal::read_migration_source::<Event>(dir)?;
+        for (index, event) in events.iter().enumerate() {
+            let id = index as u64 + 1;
+            if event.id != id || event.audit.as_ref().is_some_and(|a| a.event_id != id) {
+                return Err(std::io::Error::other(
+                    "invalid source event or audit sequence",
+                ));
+            }
+            if matches!(&event.change, Change::Delivery { delivery: Delivery::Leased { receipt, .. }, .. } if *receipt != id)
+            {
+                return Err(std::io::Error::other("invalid source single-shard receipt"));
+            }
+        }
+        Ok((guard, events))
+    }
+
+    /// Redistribute history, not requests. Keep message IDs, offsets, delivery
+    /// receipts, timestamps, historical audit IDs and activity unchanged.
+    pub(crate) fn import_history(
+        events: Vec<Event>,
+        engines: &mut [Self],
+        router: crate::shard_router::ShardRouter,
+    ) -> std::io::Result<()> {
+        for mut event in events {
+            let topic = match &event.change {
+                Change::Topic { topic }
+                | Change::Subscription { topic, .. }
+                | Change::Publish { topic, .. }
+                | Change::Delivery { topic, .. }
+                | Change::Cursor { topic, .. } => Some(topic.as_str()),
+                Change::Noop => event
+                    .activity
+                    .as_ref()
+                    .map(|a| a.topic.as_str())
+                    .or_else(|| event.audit.as_ref().and_then(|a| a.topic.as_deref())),
+            };
+            let owner = topic.map_or(0, |t| router.owner(t));
+            let engine = engines
+                .get_mut(owner)
+                .ok_or_else(|| std::io::Error::other("migration owner unavailable"))?;
+            event.id = engine
+                .seq
+                .checked_add(1)
+                .ok_or_else(|| std::io::Error::other("migration sequence exhausted"))?;
+            engine.wal.append(&event)?;
+            engine
+                .apply(event)
+                .map_err(|e| std::io::Error::other(e.message))?;
+            if (engine.pending_bytes() >= 2 * 1024 * 1024 || engine.seq.is_multiple_of(128))
+                && !engine.finish_batch()
+            {
+                return Err(std::io::Error::other(
+                    "migration group synchronization failed",
+                ));
+            }
+        }
+        for engine in engines {
+            if !engine.finish_batch() {
+                return Err(std::io::Error::other(
+                    "migration final synchronization failed",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_shard(
+        &mut self,
+        router: crate::shard_router::ShardRouter,
+        id: usize,
+        sequence_base: u64,
+    ) -> std::io::Result<()> {
+        if self.topics.keys().any(|topic| router.owner(topic) != id) {
+            return Err(std::io::Error::other(
+                "recovered topic belongs to another shard",
+            ));
+        }
+        self.shard = Some((router, id));
+        self.sequence_base = sequence_base;
+        Ok(())
+    }
+
+    fn next_receipt(&self) -> Result<u64> {
+        let seq = self
+            .seq
+            .checked_add(1)
+            .ok_or_else(|| Failure::new(503, "sequence exhausted"))?;
+        match self.shard {
+            None => Ok(seq),
+            Some((_, id)) => self
+                .sequence_base
+                .checked_add(seq)
+                .and_then(|n| n.checked_mul(64))
+                .and_then(|n| n.checked_add(id as u64))
+                .ok_or_else(|| Failure::new(503, "receipt sequence exhausted")),
+        }
+    }
+
     pub fn open(dir: &Path, audit_enabled: bool) -> std::io::Result<Self> {
         let (wal, events) = Wal::open::<Event>(dir)?;
         let mut e = Self {
+            sequence_base: 0,
+            shard: None,
             wal,
             topics: BTreeMap::new(),
             audit_enabled,
@@ -614,9 +741,13 @@ impl Engine {
             .seq
             .checked_add(1)
             .ok_or_else(|| Failure::new(503, "sequence exhausted"))?;
+        let audit_id = self
+            .sequence_base
+            .checked_add(id)
+            .ok_or_else(|| Failure::new(503, "audit sequence exhausted"))?;
         let p = actor.principal.as_ref();
         let audit = self.audit_enabled.then(|| Audit {
-            event_id: id,
+            event_id: audit_id,
             at_ms: ts,
             actor: p.map(|v| v.id.as_str()).unwrap_or("anonymous").into(),
             application: p
@@ -668,6 +799,20 @@ impl Engine {
         Ok(())
     }
     pub(crate) fn execute_pending(&mut self, actor: Actor, cmd: Command) -> Result<Value> {
+        if self
+            .shard
+            .is_some_and(|(router, id)| match router.route(&cmd) {
+                crate::shard_router::Route::Shard(owner) => owner != id,
+                crate::shard_router::Route::Global => id != 0,
+            })
+        {
+            self.failed = true;
+            return Err(Failure::new(
+                503,
+                "shard ownership invariant violated; restart required",
+            ));
+        }
+
         if self.failed {
             return Err(Failure::new(503, "engine unavailable"));
         }
@@ -904,13 +1049,13 @@ impl Engine {
                 let delivery = match s.deliveries.get(&offset) {
                     None => Delivery::Leased {
                         attempt: 1,
-                        receipt: self.seq + 1,
+                        receipt: self.next_receipt()?,
                         owner: p.id.clone(),
                         until: ts + s.policy.lease_ms,
                     },
                     Some(Delivery::Retry { attempt, ready }) if *ready <= ts => Delivery::Leased {
                         attempt: *attempt + 1,
-                        receipt: self.seq + 1,
+                        receipt: self.next_receipt()?,
                         owner: p.id.clone(),
                         until: ts + s.policy.lease_ms,
                     },
@@ -1648,5 +1793,106 @@ mod tests {
         );
         assert_eq!(a["message"]["offset"], 2);
         assert_eq!(e.overview(now())["subscriptions"][0]["inflight"], 1);
+    }
+}
+
+#[cfg(test)]
+mod migration_history_tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nexus-history-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn migration_preserves_complete_history_and_fences_failed_import() {
+        let temp = Temp::new();
+        let source = temp.0.join("source");
+        let destination = temp.0.join("destination");
+        let mut engine = Engine::open(&source, true).unwrap();
+        let actor = Actor {
+            principal: Some(Principal {
+                id: "admin".into(),
+                application: "test".into(),
+                platform: "test".into(),
+                role: Role::Admin,
+                destinations: vec!["*".into()],
+                token_env: "TEST".into(),
+            }),
+            peer_ip: "127.0.0.1".into(),
+        };
+        for command in [
+            json!({"op":"create_topic","topic":"alpha"}),
+            json!({"op":"create_topic","topic":"beta"}),
+            json!({"op":"publish","topic":"alpha","idempotency_key":"k","payload":{"nested":[1,2,3]}}),
+            json!({"op":"overview"}),
+            json!({"op":"audit"}),
+        ] {
+            let result =
+                engine.execute_pending(actor.clone(), serde_json::from_value(command).unwrap());
+            assert!(result.is_ok());
+            assert!(engine.finish_batch());
+        }
+        drop(engine);
+        let (lock, original) = Engine::migration_source(&source).unwrap();
+        drop(lock);
+        let expected: Vec<Value> = original
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .collect();
+        crate::shard_workers::migrate_single(&source, &destination, 4).unwrap();
+        let mut recovered = Vec::new();
+        for shard in 0..4 {
+            let path = destination.join("shards").join(format!("{shard:04}"));
+            let (wal, events) = Wal::open::<Event>(&path).unwrap();
+            for event in events {
+                let audit_id = event.audit.as_ref().unwrap().event_id;
+                let mut value = serde_json::to_value(event).unwrap();
+                value["id"] = json!(audit_id);
+                recovered.push(value);
+            }
+            drop(wal);
+        }
+        recovered.sort_by_key(|event| event["id"].as_u64().unwrap());
+        assert_eq!(recovered, expected);
+
+        // A semantically invalid, CRC-valid source must not commit a new root.
+        let bad = temp.0.join("bad-source");
+        let rejected = temp.0.join("rejected-destination");
+        let (mut wal, _) = Wal::open::<Event>(&bad).unwrap();
+        let event = Event {
+            id: 1,
+            change: Change::Topic {
+                topic: "duplicate".into(),
+            },
+            audit: None,
+            activity: None,
+        };
+        wal.append(&event).unwrap();
+        let event = Event { id: 2, ..event };
+        wal.append(&event).unwrap();
+        wal.sync_pending().unwrap();
+        drop(wal);
+        assert!(crate::shard_workers::migrate_single(&bad, &rejected, 2).is_err());
+        assert_eq!(
+            fs::read(rejected.join("events.wal")).unwrap(),
+            b"NXSHD000\n"
+        );
     }
 }

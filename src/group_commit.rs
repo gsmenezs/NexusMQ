@@ -10,6 +10,7 @@ use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 pub const CAPACITY: usize = 32;
 
+#[derive(Clone, Copy)]
 pub struct Settings {
     max_batch: usize,
     max_bytes: u64,
@@ -48,27 +49,50 @@ impl Settings {
     }
 }
 
+pub struct Admission {
+    _global: OwnedSemaphorePermit,
+    _local: Option<OwnedSemaphorePermit>,
+}
+impl Admission {
+    pub(crate) fn new(global: OwnedSemaphorePermit, local: Option<OwnedSemaphorePermit>) -> Self {
+        Self {
+            _global: global,
+            _local: local,
+        }
+    }
+}
+
 pub struct CommandJob {
     pub actor: Actor,
     pub command: Command,
     pub reply: oneshot::Sender<Result<Value, Failure>>,
     // Keep admission reserved even if the HTTP client disconnects.
-    pub permit: OwnedSemaphorePermit,
+    pub permit: Admission,
 }
 
 pub enum Work {
+    GlobalRead(Box<CommandJob>),
     Command(Box<CommandJob>),
     Metrics {
         reply: oneshot::Sender<Result<String, Failure>>,
-        permit: OwnedSemaphorePermit,
+        permit: Admission,
     },
 }
 
-pub fn start(engine: Engine, settings: Settings) -> io::Result<SyncSender<Work>> {
+pub fn start(
+    engine: Engine,
+    settings: Settings,
+    layout_guard: Option<std::sync::Arc<std::fs::File>>,
+    shard_id: usize,
+) -> io::Result<SyncSender<Work>> {
     let (tx, rx) = mpsc::sync_channel(CAPACITY);
     let _worker = std::thread::Builder::new()
-        .name("nexus-commit".into())
-        .spawn(move || run(engine, &rx, settings))?;
+        .name(format!("nexus-commit-{shard_id}"))
+        .spawn(move || {
+            // Keep the root lock until this engine and all its queued work are dropped.
+            let _layout_guard = layout_guard;
+            run(engine, &rx, settings);
+        })?;
     Ok(tx)
 }
 
@@ -114,7 +138,7 @@ impl BatchStats {
 
 type PendingReply = (
     oneshot::Sender<Result<Value, Failure>>,
-    OwnedSemaphorePermit,
+    Admission,
     Result<Value, Failure>,
 );
 
@@ -150,6 +174,16 @@ fn run(mut engine: Engine, rx: &Receiver<Work>, settings: Settings) {
     let mut stats = BatchStats::default();
     while let Some(work) = pending.take().or_else(|| rx.recv().ok()) {
         match work {
+            Work::GlobalRead(job) => {
+                let CommandJob {
+                    actor,
+                    command,
+                    reply,
+                    permit,
+                } = *job;
+                let _ = reply.send(engine.global_read(&actor, &command));
+                drop(permit);
+            }
             Work::Metrics { reply, permit } => {
                 let _ = reply.send(engine.metrics().map(|mut text| {
                     text.push_str(&stats.metrics(&settings));
@@ -251,7 +285,7 @@ mod tests {
                     actor,
                     command,
                     reply,
-                    permit: capacity.clone().try_acquire_owned().unwrap(),
+                    permit: Admission::new(capacity.clone().try_acquire_owned().unwrap(), None),
                 })))
                 .is_ok());
             receiver
@@ -269,7 +303,7 @@ mod tests {
         assert!(tx
             .try_send(Work::Metrics {
                 reply,
-                permit: capacity.clone().try_acquire_owned().unwrap()
+                permit: Admission::new(capacity.clone().try_acquire_owned().unwrap(), None)
             })
             .is_ok());
         let second = enqueue(
@@ -325,7 +359,7 @@ mod tests {
                     actor,
                     command: serde_json::from_value(value).unwrap(),
                     reply,
-                    permit: capacity.clone().try_acquire_owned().unwrap(),
+                    permit: Admission::new(capacity.clone().try_acquire_owned().unwrap(), None),
                 })))
                 .is_ok());
             receiver
@@ -343,7 +377,7 @@ mod tests {
         assert!(tx
             .try_send(Work::Metrics {
                 reply,
-                permit: capacity.clone().try_acquire_owned().unwrap()
+                permit: Admission::new(capacity.clone().try_acquire_owned().unwrap(), None)
             })
             .is_ok());
         let fourth =

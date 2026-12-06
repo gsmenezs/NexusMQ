@@ -22,10 +22,10 @@ const MAX_SEGMENT: u64 = 4 * 1024 * 1024 * 1024;
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
-fn ensure_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn ensure_dir(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
@@ -254,6 +254,57 @@ pub struct Wal {
     fail_next_sync: bool,
 }
 impl Wal {
+    /// Strict offline source reader: no truncation, upgrade, rename or repair.
+    /// The returned file keeps the source lock for the complete migration.
+    pub(crate) fn read_migration_source<T: DeserializeOwned>(
+        dir: &Path,
+    ) -> io::Result<(File, Vec<T>)> {
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            return Err(invalid("migration source must be a real directory"));
+        }
+        let guard_path = dir.join("events.wal");
+        if !fs::symlink_metadata(&guard_path)?.is_file() {
+            return Err(invalid("migration source guard must be a regular file"));
+        }
+        let mut guard = File::open(&guard_path)?;
+        FileExt::try_lock_exclusive(&guard)?;
+        let mut magic = [0; 8];
+        guard.read_exact(&mut magic)?;
+        if &magic != GUARD {
+            return Err(invalid(
+                "migration requires a recovered single-shard NXWAL003 source",
+            ));
+        }
+        for name in ["shards", "owner", ".segments-staging"] {
+            match fs::symlink_metadata(dir.join(name)) {
+                Ok(_) => return Err(invalid("source has conflicting or incomplete layout")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let segments = dir.join("segments");
+        if !fs::symlink_metadata(&segments)?.is_dir() {
+            return Err(invalid("migration requires a real segment directory"));
+        }
+        match fs::symlink_metadata(segments.join(".next")) {
+            Ok(_) => {
+                return Err(invalid(
+                    "recover source before migration: unfinished rotation",
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let mut events = Vec::new();
+        for id in list_segments(&segments)? {
+            let mut file = File::open(segment_path(&segments, id))?;
+            let first = events.len() as u64;
+            // Treat even the final segment as sealed. No tail repair is allowed.
+            read_segment(&mut file, id, first, false, true, &mut events)?;
+        }
+        Ok((guard, events))
+    }
+
     pub fn open<T: DeserializeOwned + Serialize>(dir: &Path) -> io::Result<(Self, Vec<T>)> {
         let target = match std::env::var("NEXUS_SEGMENT_BYTES") {
             Ok(v) => v.parse().map_err(io::Error::other)?,
